@@ -1,0 +1,441 @@
+{% extends "base.html" %}
+{% block title %}FMGE Interns – AI Roster System{% endblock %}
+
+{% block content %}
+<div class="fade-in">
+  <div class="d-flex justify-content-between align-items-center mb-4">
+    <h4 class="fw-bold mb-0"><i class="bi bi-mortarboard me-2"></i>FMGE Interns</h4>
+    <div class="d-flex align-items-center gap-2">
+      <button class="btn btn-sm btn-outline-secondary" onclick="openImportModal()">
+        <i class="bi bi-upload me-1"></i>Import CSV
+      </button>
+      <div class="text-muted small ms-2">
+        Enforces the no-same-department-within-12-months rule.
+      </div>
+    </div>
+  </div>
+
+  <div class="row g-3">
+    <!-- ── Intern list ─────────────────────────────────────────────────── -->
+    <div class="col-lg-4">
+      <div class="card h-100">
+        <div class="card-header py-2 d-flex justify-content-between align-items-center">
+          <strong class="small">Interns</strong>
+          <span class="badge bg-secondary" id="internCount">0</span>
+        </div>
+        <div class="list-group list-group-flush" id="internList">
+          <div class="text-center text-muted py-4 small">Loading…</div>
+        </div>
+        <div class="card-footer small text-muted">
+          Mark someone as an FMGE intern from the
+          <a href="/employees">Employees</a> page first.
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Detail / rotations ──────────────────────────────────────────── -->
+    <div class="col-lg-8">
+      <div class="card h-100" id="internDetail">
+        <div class="card-body text-center text-muted py-5">
+          <i class="bi bi-arrow-left-circle fs-3 d-block mb-2"></i>
+          Select an intern to view rotations.
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ── Import CSV Modal ──────────────────────────────────────────────── -->
+<div class="modal fade" id="importModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h6 class="modal-title fw-bold"><i class="bi bi-upload me-2"></i>Import Rotations from CSV</h6>
+        <button class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="alert alert-info small py-2 px-3 mb-3">
+          <strong>Required columns:</strong>
+          <code>intern_email, department_name, start_date, end_date</code>.
+          Optional: <code>notes, allow_override</code> (true/false).
+          Dates must be <code>YYYY-MM-DD</code>. The intern must already be marked as FMGE on the Employees page.
+        </div>
+        <div class="mb-3">
+          <a href="#" id="downloadTemplateLink" class="small">
+            <i class="bi bi-download me-1"></i>Download CSV template
+          </a>
+        </div>
+        <div class="mb-3">
+          <label class="form-label small fw-semibold">CSV file</label>
+          <input type="file" id="csvFile" class="form-control form-control-sm" accept=".csv" />
+        </div>
+        <div id="importResult" style="display:none">
+          <hr />
+          <h6 class="fw-bold small mb-2">Result</h6>
+          <div class="d-flex gap-2 mb-3" id="importStats"></div>
+          <div id="importSkippedWrap" style="display:none">
+            <div class="small fw-semibold text-danger mb-1">Skipped rows</div>
+            <div class="table-responsive">
+              <table class="table table-sm mb-0">
+                <thead><tr><th>Row</th><th>Intern</th><th>Department</th><th>Reason</th></tr></thead>
+                <tbody id="importSkippedBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Close</button>
+        <button class="btn btn-primary btn-sm" id="importBtn" onclick="runImport()">
+          <i class="bi bi-upload me-1"></i>Upload
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ── Add Rotation Modal ────────────────────────────────────────────── -->
+<div class="modal fade" id="rotModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h6 class="modal-title fw-bold" id="rotModalTitle">Add Rotation</h6>
+        <button class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="row g-3">
+          <div class="col-12">
+            <label class="form-label small fw-semibold">Department *</label>
+            <select class="form-select form-select-sm" id="rotDept"></select>
+          </div>
+          <div class="col-6">
+            <label class="form-label small fw-semibold">Start Date *</label>
+            <input type="date" class="form-control form-control-sm" id="rotStart" />
+          </div>
+          <div class="col-6">
+            <label class="form-label small fw-semibold">End Date *</label>
+            <input type="date" class="form-control form-control-sm" id="rotEnd" />
+          </div>
+          <div class="col-12">
+            <label class="form-label small fw-semibold">Notes</label>
+            <textarea class="form-control form-control-sm" id="rotNotes" rows="2"></textarea>
+          </div>
+          <div class="col-12" id="rotConflictWarn" style="display:none">
+            <div class="alert alert-warning small mb-0 py-2 px-3">
+              <i class="bi bi-exclamation-triangle-fill me-1"></i>
+              <strong>Conflict:</strong> <span id="rotConflictText"></span>
+              <div class="form-check mt-2">
+                <input class="form-check-input" type="checkbox" id="rotOverride" />
+                <label class="form-check-label small" for="rotOverride">
+                  Record this rotation anyway (override)
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+        <button class="btn btn-primary btn-sm" onclick="saveRotation()">Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+let _interns = [];
+let _selectedInternId = null;
+let _selectedInternRotations = [];
+let _departments = [];
+let _editRotationId = null;
+let _pendingConflict = null;
+
+async function loadInterns() {
+  try {
+    _interns = await InternAPI.list({ roster_type: getActiveDomain() });
+    renderInternList();
+    if (_selectedInternId && !_interns.some(i => i.id === _selectedInternId)) {
+      _selectedInternId = null;
+      renderDetailEmpty();
+    } else if (_selectedInternId) {
+      await loadDetail(_selectedInternId);
+    }
+  } catch (e) { showToast(e.message, 'danger'); }
+}
+
+function renderInternList() {
+  document.getElementById('internCount').textContent = _interns.length;
+  const wrap = document.getElementById('internList');
+  if (!_interns.length) {
+    wrap.innerHTML = '<div class="text-center text-muted py-4 small">No FMGE interns yet.</div>';
+    return;
+  }
+  wrap.innerHTML = _interns.map(i => `
+    <a href="#" class="list-group-item list-group-item-action ${i.id===_selectedInternId?'active':''}"
+       onclick="selectIntern(${i.id}); return false;">
+      <div class="d-flex justify-content-between">
+        <strong class="small">${i.name}</strong>
+        <span class="badge bg-${i.id===_selectedInternId?'light text-dark':'secondary'}">${i.rotation_count}</span>
+      </div>
+      <div class="small ${i.id===_selectedInternId?'text-white-50':'text-muted'}">
+        ${i.intern_start_date || '—'} → ${i.intern_end_date || '—'}
+      </div>
+    </a>
+  `).join('');
+}
+
+async function selectIntern(id) {
+  _selectedInternId = id;
+  renderInternList();
+  await loadDetail(id);
+}
+
+async function loadDetail(id) {
+  const intern = _interns.find(x => x.id === id);
+  if (!intern) return;
+  _selectedInternRotations = await InternAPI.rotations(id);
+  if (!_departments.length) {
+    _departments = await DepartmentAPI.listAll({ roster_type: 'medical' });
+  }
+  renderDetail(intern);
+}
+
+function renderDetailEmpty() {
+  document.getElementById('internDetail').innerHTML = `
+    <div class="card-body text-center text-muted py-5">
+      <i class="bi bi-arrow-left-circle fs-3 d-block mb-2"></i>
+      Select an intern to view rotations.
+    </div>`;
+}
+
+function renderDetail(intern) {
+  const sorted = [..._selectedInternRotations].sort((a,b) => a.start_date.localeCompare(b.start_date));
+  const rotated = new Set(sorted.map(r => r.department_id));
+  const remaining = _departments.filter(d => d.is_active && !rotated.has(d.id));
+
+  const rows = sorted.length === 0
+    ? `<tr><td colspan="5" class="text-center text-muted py-4 small">No rotations recorded yet.</td></tr>`
+    : sorted.map(r => `
+        <tr>
+          <td><strong>${escapeHtml(r.department_name || '—')}</strong></td>
+          <td>${r.start_date}</td>
+          <td>${r.end_date}</td>
+          <td>
+            <span class="badge bg-light text-dark border">${r.source}</span>
+            ${r.is_override ? '<span class="badge bg-warning text-dark ms-1">override</span>' : ''}
+          </td>
+          <td class="text-end">
+            <button class="btn btn-xs btn-outline-danger p-1" onclick="removeRotation(${r.id})">
+              <i class="bi bi-trash"></i>
+            </button>
+          </td>
+        </tr>`).join('');
+
+  document.getElementById('internDetail').innerHTML = `
+    <div class="card-body">
+      <div class="d-flex justify-content-between align-items-start mb-3">
+        <div>
+          <h5 class="fw-bold mb-1">${escapeHtml(intern.name)}</h5>
+          <div class="small text-muted">
+            <i class="bi bi-calendar-check me-1"></i>
+            FMGE year: ${intern.intern_start_date || '—'} → ${intern.intern_end_date || '—'}
+          </div>
+          <div class="small text-muted">${escapeHtml(intern.email)}</div>
+        </div>
+        <div class="d-flex gap-2">
+          <button class="btn btn-sm btn-outline-primary" onclick="generateRotations('next')" title="Auto-assign one department for the next empty block">
+            <i class="bi bi-magic me-1"></i>Generate Next
+          </button>
+          <button class="btn btn-sm btn-outline-primary" onclick="generateRotations('year')" title="Auto-assign departments for every empty block in the FMGE year">
+            <i class="bi bi-calendar-range me-1"></i>Generate Full Year
+          </button>
+          <button class="btn btn-sm btn-generate" onclick="openAddRotation()">
+            <i class="bi bi-plus-circle me-1"></i>Add Rotation
+          </button>
+        </div>
+      </div>
+
+      <div class="row g-2 mb-3">
+        <div class="col-md-4">
+          <div class="border rounded p-2 text-center">
+            <div class="small text-muted">Departments covered</div>
+            <div class="fw-bold fs-5">${rotated.size}</div>
+          </div>
+        </div>
+        <div class="col-md-4">
+          <div class="border rounded p-2 text-center">
+            <div class="small text-muted">Rotations recorded</div>
+            <div class="fw-bold fs-5">${sorted.length}</div>
+          </div>
+        </div>
+        <div class="col-md-4">
+          <div class="border rounded p-2 text-center">
+            <div class="small text-muted">Active depts remaining</div>
+            <div class="fw-bold fs-5">${remaining.length}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="table-responsive">
+        <table class="table table-sm table-hover mb-0">
+          <thead>
+            <tr><th>Department</th><th>Start</th><th>End</th><th>Source</th><th></th></tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function openAddRotation() {
+  _editRotationId = null;
+  _pendingConflict = null;
+  document.getElementById('rotModalTitle').textContent = 'Add Rotation';
+  document.getElementById('rotDept').innerHTML = _departments
+    .map(d => `<option value="${d.id}">${escapeHtml(d.name)}${d.is_active ? '' : ' (inactive)'}</option>`)
+    .join('');
+  document.getElementById('rotStart').value = '';
+  document.getElementById('rotEnd').value = '';
+  document.getElementById('rotNotes').value = '';
+  document.getElementById('rotOverride').checked = false;
+  document.getElementById('rotConflictWarn').style.display = 'none';
+  document.getElementById('rotDept').onchange = checkConflictLive;
+  new bootstrap.Modal(document.getElementById('rotModal')).show();
+}
+
+async function checkConflictLive() {
+  const deptId = parseInt(document.getElementById('rotDept').value);
+  if (!_selectedInternId || !deptId) return;
+  try {
+    const res = await InternAPI.checkEligibility(_selectedInternId, deptId);
+    if (res.eligible) {
+      document.getElementById('rotConflictWarn').style.display = 'none';
+      _pendingConflict = null;
+    } else {
+      _pendingConflict = res.conflict;
+      document.getElementById('rotConflictText').textContent =
+        `This intern was already in ${res.conflict.department_name} (${res.conflict.start_date} → ${res.conflict.end_date}) inside their FMGE year.`;
+      document.getElementById('rotConflictWarn').style.display = '';
+      document.getElementById('rotOverride').checked = false;
+    }
+  } catch (e) { /* ignore — server will revalidate */ }
+}
+
+async function saveRotation() {
+  const deptId = parseInt(document.getElementById('rotDept').value);
+  const start = document.getElementById('rotStart').value;
+  const end = document.getElementById('rotEnd').value;
+  const notes = document.getElementById('rotNotes').value;
+  const override = document.getElementById('rotOverride').checked;
+  if (!deptId || !start || !end) {
+    showToast('Department, start, and end dates are required.', 'warning'); return;
+  }
+  if (_pendingConflict && !override) {
+    showToast('This rotation conflicts with the FMGE rule. Tick override to proceed.', 'warning');
+    return;
+  }
+  try {
+    await InternAPI.createRotation(_selectedInternId, {
+      department_id: deptId,
+      start_date: start,
+      end_date: end,
+      notes,
+      allow_override: override,
+    });
+    showToast('Rotation added.', 'success');
+    bootstrap.Modal.getInstance(document.getElementById('rotModal'))?.hide();
+    await loadInterns();
+  } catch (e) { showToast(e.message, 'danger'); }
+}
+
+function openImportModal() {
+  document.getElementById('csvFile').value = '';
+  document.getElementById('importResult').style.display = 'none';
+  document.getElementById('importSkippedWrap').style.display = 'none';
+  document.getElementById('downloadTemplateLink').href = InternAPI.importTemplateUrl();
+  new bootstrap.Modal(document.getElementById('importModal')).show();
+}
+
+async function runImport() {
+  const fileInput = document.getElementById('csvFile');
+  const file = fileInput.files[0];
+  if (!file) { showToast('Choose a CSV file first.', 'warning'); return; }
+  const btn = document.getElementById('importBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Importing…';
+  try {
+    const result = await InternAPI.importCsv(file);
+    renderImportResult(result);
+    if (result.imported_count > 0) await loadInterns();
+  } catch (e) { showToast(e.message, 'danger'); }
+  finally {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="bi bi-upload me-1"></i>Upload';
+  }
+}
+
+function renderImportResult(result) {
+  document.getElementById('importResult').style.display = '';
+  document.getElementById('importStats').innerHTML = `
+    <span class="badge bg-success">Imported: ${result.imported_count}</span>
+    ${result.overridden_count ? `<span class="badge bg-warning text-dark">Override: ${result.overridden_count}</span>` : ''}
+    ${result.skipped_count ? `<span class="badge bg-danger">Skipped: ${result.skipped_count}</span>` : ''}
+  `;
+  const skipped = result.skipped || [];
+  if (skipped.length === 0) {
+    document.getElementById('importSkippedWrap').style.display = 'none';
+    return;
+  }
+  document.getElementById('importSkippedWrap').style.display = '';
+  document.getElementById('importSkippedBody').innerHTML = skipped.map(s => `
+    <tr>
+      <td class="text-muted small">${s.row}</td>
+      <td class="small">${escapeHtml(s.intern_email)}</td>
+      <td class="small">${escapeHtml(s.department_name)}</td>
+      <td class="small text-danger">${escapeHtml(s.reason)}</td>
+    </tr>
+  `).join('');
+}
+
+async function generateRotations(mode) {
+  if (!_selectedInternId) return;
+  const label = mode === 'year' ? 'fill every empty block in this intern’s FMGE year' : 'auto-assign the next empty block';
+  if (!await confirmDialog(`Generate departments to ${label}? Existing rotations are preserved.`)) return;
+  try {
+    const result = await InternAPI.generate(_selectedInternId, { mode, block_days: 30 });
+    const createdCount = result.created.length;
+    const unfilledCount = result.unfilled.length;
+    if (createdCount === 0 && unfilledCount === 0) {
+      showToast('No empty blocks to fill.', 'info');
+    } else if (unfilledCount > 0) {
+      showToast(
+        `Created ${createdCount} rotation(s); ${unfilledCount} block(s) could not be filled (no eligible departments).`,
+        'warning',
+      );
+    } else {
+      showToast(`Created ${createdCount} rotation(s).`, 'success');
+    }
+    await loadInterns();
+  } catch (e) { showToast(e.message, 'danger'); }
+}
+
+async function removeRotation(id) {
+  if (!await confirmDialog('Delete this rotation?')) return;
+  try {
+    await InternAPI.deleteRotation(id);
+    showToast('Rotation deleted.', 'success');
+    await loadInterns();
+  } catch (e) { showToast(e.message, 'danger'); }
+}
+
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+document.addEventListener('DOMContentLoaded', loadInterns);
+window.addEventListener('domainChanged', () => { _selectedInternId = null; loadInterns(); });
+</script>
+{% endblock %}
