@@ -73,6 +73,8 @@ function syncThemeIcon() {
 }
 $('#themeToggle')?.addEventListener('click', () => {
   applyTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+  // Re-render the current view so chart colors match the new theme.
+  if (currentRoute().view === 'dashboard') render();
 });
 // Follow OS-level changes only if the user hasn't explicitly chosen.
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', (e) => {
@@ -194,6 +196,27 @@ $('#abMenu').addEventListener('click', () => {
   };
 });
 
+// ── Chart instance store — destroy before recreate ────────────────────────
+const _charts = {};
+function destroyChart(key) {
+  if (_charts[key]) { _charts[key].destroy(); delete _charts[key]; }
+}
+
+// Theme-aware Chart.js defaults (must be re-applied if theme changes).
+function chartTextColor() {
+  return currentTheme() === 'dark' ? '#D1D5DB' : '#374151';
+}
+function chartGridColor() {
+  return currentTheme() === 'dark' ? 'rgba(255,255,255,.06)' : 'rgba(0,0,0,.06)';
+}
+
+function makeVerticalGradient(ctx, top, bottom) {
+  const g = ctx.createLinearGradient(0, 0, 0, ctx.canvas.height || 220);
+  g.addColorStop(0, top);
+  g.addColorStop(1, bottom);
+  return g;
+}
+
 // ── Dashboard ─────────────────────────────────────────────────────────────
 async function renderDashboard() {
   const [interns, rotations, departments, attendance] = await Promise.all([
@@ -208,7 +231,11 @@ async function renderDashboard() {
   animateNumber($('#sCovered'), rotations.length);
   animateNumber($('#sActive'), active.length);
 
-  renderDashAttendance(interns, attendance);
+  renderRotationLine(rotations);
+  renderTodayAttendanceDonut(attendance, interns);
+  renderOverallCompletionDonut(interns, rotations, active);
+  renderAttendanceTrendLine(attendance, interns);
+
   renderDashTimeline(interns, rotations, departments);
 
   if (!interns.length) {
@@ -224,6 +251,220 @@ async function renderDashboard() {
 
   renderDashProgress(interns, rotations, active);
   renderDashDeptCoverage(active, interns, rotations);
+}
+
+// ── Rotation progress line chart ──────────────────────────────────────────
+function renderRotationLine(rotations) {
+  destroyChart('rot');
+  const { labels, counts } = Core.dailyRotationCounts(rotations, 90, 'cumulative');
+  const total = rotations.length;
+  $('#chartRotKpi').textContent = total;
+
+  const ctx = $('#chartRot').getContext('2d');
+  const fill = makeVerticalGradient(ctx, 'rgba(124, 58, 237, .45)', 'rgba(124, 58, 237, 0)');
+  const stroke = makeVerticalGradient(ctx, '#A78BFA', '#EC4899');
+
+  _charts.rot = new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [{
+        label: 'Rotations',
+        data: counts,
+        fill: true,
+        backgroundColor: fill,
+        borderColor: stroke,
+        borderWidth: 2.5,
+        tension: 0.4,
+        pointRadius: 0,
+        pointHoverRadius: 5,
+        pointHoverBackgroundColor: '#EC4899',
+        pointHoverBorderColor: '#FFFFFF',
+        pointHoverBorderWidth: 2,
+      }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: { duration: 800, easing: 'easeOutCubic' },
+      interaction: { intersect: false, mode: 'index' },
+      plugins: {
+        legend: { display: false },
+        tooltip: tooltipStyle(),
+      },
+      scales: {
+        x: {
+          ticks: { color: chartTextColor(), maxTicksLimit: 5, autoSkip: true, font: { size: 10 } },
+          grid: { display: false, drawBorder: false },
+        },
+        y: {
+          beginAtZero: true,
+          ticks: { color: chartTextColor(), maxTicksLimit: 5, font: { size: 10 } },
+          grid: { color: chartGridColor(), drawBorder: false },
+        },
+      },
+    },
+  });
+}
+
+// ── Today's attendance donut ──────────────────────────────────────────────
+function renderTodayAttendanceDonut(attendance, interns) {
+  destroyChart('att-today');
+  const today = Core.toISODate(new Date());
+  const sum = Core.attendanceSummary(attendance, null, today, today);
+  const total = sum.total;
+
+  if (!total) {
+    $('#donutAttPct').textContent = '—';
+    $('#donutAttLabel').textContent = 'not marked';
+    $('#donutAttLegend').innerHTML = `
+      <a href="#/attendance" style="font-size:13px">Mark attendance →</a>`;
+    // Render a flat placeholder donut.
+    const ctx = $('#chartAttToday').getContext('2d');
+    _charts['att-today'] = new Chart(ctx, {
+      type: 'doughnut',
+      data: { labels: ['Unmarked'], datasets: [{ data: [interns.length || 1], backgroundColor: [chartGridColor()], borderWidth: 0 }] },
+      options: donutOptions(true),
+    });
+    return;
+  }
+  $('#donutAttPct').textContent = sum.pct_present + '%';
+  $('#donutAttLabel').textContent = 'present today';
+  $('#donutAttLegend').innerHTML = `
+    <span><span class="dot dot-p"></span> Present <strong>${sum.present}</strong></span>
+    <span><span class="dot dot-a"></span> Absent <strong>${sum.absent}</strong></span>
+    <span><span class="dot dot-l"></span> Leave <strong>${sum.leave}</strong></span>`;
+  const ctx = $('#chartAttToday').getContext('2d');
+  _charts['att-today'] = new Chart(ctx, {
+    type: 'doughnut',
+    data: {
+      labels: ['Present', 'Absent', 'Leave'],
+      datasets: [{
+        data: [sum.present, sum.absent, sum.leave],
+        backgroundColor: ['#10B981', '#EF4444', '#F59E0B'],
+        borderColor: currentTheme() === 'dark' ? '#1A1825' : '#FFFFFF',
+        borderWidth: 3,
+        hoverOffset: 8,
+      }],
+    },
+    options: donutOptions(),
+  });
+}
+
+// ── Overall completion donut ──────────────────────────────────────────────
+function renderOverallCompletionDonut(interns, rotations, activeDepts) {
+  destroyChart('overall');
+  const c = Core.overallCompletion(interns, rotations, activeDepts);
+  $('#donutOverallPct').textContent = c.pct + '%';
+  $('#donutOverallLabel').textContent = `${c.done} / ${c.expected}`;
+  $('#donutOverallLegend').innerHTML = `
+    <span><span class="dot" style="background:var(--brand)"></span> Done <strong>${c.done}</strong></span>
+    <span><span class="dot" style="background:var(--border)"></span> Remaining <strong>${Math.max(0, c.expected - c.done)}</strong></span>`;
+  const ctx = $('#chartOverall').getContext('2d');
+  const gradient = makeVerticalGradient(ctx, '#A78BFA', '#EC4899');
+  _charts.overall = new Chart(ctx, {
+    type: 'doughnut',
+    data: {
+      labels: ['Done', 'Remaining'],
+      datasets: [{
+        data: [c.done, Math.max(0.001, c.expected - c.done)],
+        backgroundColor: [gradient, chartGridColor()],
+        borderColor: currentTheme() === 'dark' ? '#1A1825' : '#FFFFFF',
+        borderWidth: 3,
+        hoverOffset: 6,
+      }],
+    },
+    options: donutOptions(),
+  });
+}
+
+// ── Attendance trend line chart ───────────────────────────────────────────
+function renderAttendanceTrendLine(attendance, interns) {
+  destroyChart('att-trend');
+  if (!attendance.length || !interns.length) {
+    $('#attTrendWrap').style.display = 'none';
+    return;
+  }
+  $('#attTrendWrap').style.display = '';
+  const { labels, rates } = Core.dailyAttendanceRates(attendance, interns.length, 30);
+  const nonNull = rates.filter((r) => r != null);
+  const avg = nonNull.length ? Math.round(nonNull.reduce((s, x) => s + x, 0) / nonNull.length) : 0;
+  $('#chartAttTrendKpi').textContent = avg + '%';
+
+  const ctx = $('#chartAttTrend').getContext('2d');
+  const fill = makeVerticalGradient(ctx, 'rgba(16, 185, 129, .35)', 'rgba(16, 185, 129, 0)');
+
+  _charts['att-trend'] = new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [{
+        label: '% Present',
+        data: rates,
+        fill: true,
+        backgroundColor: fill,
+        borderColor: '#10B981',
+        borderWidth: 2.5,
+        tension: 0.4,
+        spanGaps: true,
+        pointRadius: 0,
+        pointHoverRadius: 5,
+        pointHoverBackgroundColor: '#10B981',
+        pointHoverBorderColor: '#FFFFFF',
+        pointHoverBorderWidth: 2,
+      }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: { duration: 800, easing: 'easeOutCubic' },
+      interaction: { intersect: false, mode: 'index' },
+      plugins: {
+        legend: { display: false },
+        tooltip: { ...tooltipStyle(), callbacks: { label: (ctx) => ctx.parsed.y == null ? 'No data' : ctx.parsed.y + '% present' } },
+      },
+      scales: {
+        x: {
+          ticks: { color: chartTextColor(), maxTicksLimit: 5, autoSkip: true, font: { size: 10 } },
+          grid: { display: false, drawBorder: false },
+        },
+        y: {
+          min: 0, max: 100,
+          ticks: { color: chartTextColor(), maxTicksLimit: 5, font: { size: 10 }, callback: (v) => v + '%' },
+          grid: { color: chartGridColor(), drawBorder: false },
+        },
+      },
+    },
+  });
+}
+
+// ── Chart.js shared options ───────────────────────────────────────────────
+function donutOptions(emptyState = false) {
+  return {
+    responsive: true,
+    maintainAspectRatio: false,
+    cutout: '72%',
+    animation: { duration: 700, easing: 'easeOutCubic' },
+    plugins: {
+      legend: { display: false },
+      tooltip: emptyState ? { enabled: false } : tooltipStyle(),
+    },
+  };
+}
+
+function tooltipStyle() {
+  const dark = currentTheme() === 'dark';
+  return {
+    backgroundColor: dark ? '#211F30' : '#1F2937',
+    titleColor: '#FFFFFF',
+    bodyColor: '#FFFFFF',
+    borderColor: dark ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,.1)',
+    borderWidth: 1,
+    cornerRadius: 10,
+    padding: 10,
+    displayColors: true,
+    boxPadding: 4,
+  };
 }
 
 function renderDashProgress(interns, rotations, activeDepts) {
@@ -270,46 +511,6 @@ function renderDashDeptCoverage(activeDepts, interns, rotations) {
     el.onclick = () => openDeptDrilldown(+el.dataset.dept);
   });
   animateProgressBars($('#dashDepts'));
-}
-
-function renderDashAttendance(interns, attendance) {
-  const wrap = $('#dashAttendance');
-  if (!attendance.length || !interns.length) { wrap.innerHTML = ''; return; }
-  const today = Core.toISODate(new Date());
-  const sum = Core.attendanceSummary(attendance, null, today, today);
-  if (!sum.total) {
-    // Fall back to last-7-day window if today has nothing yet.
-    const start = Core.toISODate(Core.addDays(new Date(), -6));
-    const week = Core.attendanceSummary(attendance, null, start, today);
-    if (!week.total) { wrap.innerHTML = ''; return; }
-    wrap.innerHTML = buildAttendanceCard('Last 7 days', week, interns.length * 7);
-  } else {
-    wrap.innerHTML = buildAttendanceCard("Today's attendance", sum, interns.length);
-  }
-  wrap.onclick = () => { location.hash = '#/attendance'; };
-}
-
-function buildAttendanceCard(label, sum, expectedTotal) {
-  const p = sum.present, a = sum.absent, l = sum.leave;
-  const total = Math.max(1, sum.total);
-  const pP = (p / total) * 100, pA = (a / total) * 100, pL = (l / total) * 100;
-  return `
-    <div class="card" style="cursor:pointer">
-      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px">
-        <strong style="font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)">${label}</strong>
-        <span style="font-size:13px;color:var(--muted)">${sum.total}/${expectedTotal} marked</span>
-      </div>
-      <div class="att-stack">
-        <div style="width:${pP}%;background:#10B981" title="Present: ${p}"></div>
-        <div style="width:${pA}%;background:#EF4444" title="Absent: ${a}"></div>
-        <div style="width:${pL}%;background:#F59E0B" title="Leave: ${l}"></div>
-      </div>
-      <div style="display:flex;gap:14px;margin-top:10px;font-size:13px">
-        <span><span class="dot dot-p"></span> Present <strong>${p}</strong></span>
-        <span><span class="dot dot-a"></span> Absent <strong>${a}</strong></span>
-        <span><span class="dot dot-l"></span> Leave <strong>${l}</strong></span>
-      </div>
-    </div>`;
 }
 
 function renderDashTimeline(interns, rotations, departments) {

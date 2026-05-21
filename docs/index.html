@@ -36,8 +36,61 @@
       <div class="stat-tile"><div class="v" id="sActive">0</div><div class="l">Active depts</div></div>
     </div>
 
-    <!-- Today's attendance (only rendered if any attendance recorded recently) -->
-    <div id="dashAttendance"></div>
+    <!-- Hero: rotation progress over time (line chart) -->
+    <div class="glass-card chart-card">
+      <div class="chart-head">
+        <div>
+          <div class="chart-eyebrow">Rotation progress</div>
+          <div class="chart-title" id="chartRotTitle">Last 90 days</div>
+        </div>
+        <div class="chart-kpi">
+          <div class="v" id="chartRotKpi">0</div>
+          <div class="l">total rotations</div>
+        </div>
+      </div>
+      <div class="chart-canvas-wrap"><canvas id="chartRot"></canvas></div>
+    </div>
+
+    <!-- Donuts row: today's attendance + overall completion -->
+    <div class="dual-grid">
+      <div class="glass-card chart-card">
+        <div class="chart-eyebrow">Today's attendance</div>
+        <div class="donut-wrap">
+          <canvas id="chartAttToday"></canvas>
+          <div class="donut-center">
+            <div class="v" id="donutAttPct">—</div>
+            <div class="l" id="donutAttLabel">no data</div>
+          </div>
+        </div>
+        <div class="donut-legend" id="donutAttLegend"></div>
+      </div>
+      <div class="glass-card chart-card">
+        <div class="chart-eyebrow">Overall completion</div>
+        <div class="donut-wrap">
+          <canvas id="chartOverall"></canvas>
+          <div class="donut-center">
+            <div class="v" id="donutOverallPct">0%</div>
+            <div class="l" id="donutOverallLabel">0 / 0</div>
+          </div>
+        </div>
+        <div class="donut-legend" id="donutOverallLegend"></div>
+      </div>
+    </div>
+
+    <!-- Attendance trend line chart (conditional) -->
+    <div class="glass-card chart-card" id="attTrendWrap" style="display:none">
+      <div class="chart-head">
+        <div>
+          <div class="chart-eyebrow">Attendance trend</div>
+          <div class="chart-title">% present · last 30 days</div>
+        </div>
+        <div class="chart-kpi">
+          <div class="v" id="chartAttTrendKpi">—</div>
+          <div class="l">avg present</div>
+        </div>
+      </div>
+      <div class="chart-canvas-wrap"><canvas id="chartAttTrend"></canvas></div>
+    </div>
 
     <!-- Upcoming rotations strip -->
     <div id="dashTimeline"></div>
@@ -114,6 +167,7 @@
 <!-- Toast -->
 <div class="toast" id="toast"></div>
 
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
 <script src="js/db.js"></script>
 <script src="js/core.js"></script>
 <script src="js/app.js"></script>

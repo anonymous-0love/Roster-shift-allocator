@@ -299,10 +299,71 @@ function rotationOnDate(rotations, intern_id, iso_date) {
   ) || null;
 }
 
+// ── Time-series helpers for charts ────────────────────────────────────────
+
+// Build labels + counts: how many rotations are active on each of the last N days.
+// `mode='active'` counts rotations whose [start..end] covers that day.
+// `mode='cumulative'` counts rotations whose start_date <= that day.
+function dailyRotationCounts(rotations, days = 90, mode = 'cumulative') {
+  const today = new Date();
+  const labels = [];
+  const counts = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const d = addDays(today, -i);
+    const iso = toISODate(d);
+    labels.push(iso);
+    if (mode === 'active') {
+      counts.push(rotations.filter((r) => r.start_date <= iso && r.end_date >= iso).length);
+    } else {
+      counts.push(rotations.filter((r) => r.start_date <= iso).length);
+    }
+  }
+  return { labels, counts };
+}
+
+// Daily attendance rate (% present) over last N days. Returns null entries on days
+// with zero records so Chart.js skips that point.
+function dailyAttendanceRates(attendance, internCount, days = 30) {
+  const today = new Date();
+  const byDate = new Map();   // date -> {p,a,l}
+  for (const a of attendance) {
+    const cur = byDate.get(a.date) || { p: 0, a: 0, l: 0 };
+    if (a.status === 'present') cur.p++;
+    else if (a.status === 'absent') cur.a++;
+    else if (a.status === 'leave') cur.l++;
+    byDate.set(a.date, cur);
+  }
+  const labels = [];
+  const rates = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const iso = toISODate(addDays(today, -i));
+    labels.push(iso);
+    const c = byDate.get(iso);
+    if (!c) { rates.push(null); continue; }
+    const total = c.p + c.a + c.l;
+    rates.push(total ? Math.round((c.p / total) * 100) : null);
+  }
+  return { labels, rates };
+}
+
+// Overall completion across all interns: rotations recorded vs. expected (interns × active depts).
+function overallCompletion(interns, rotations, activeDepts) {
+  const expected = interns.length * activeDepts.length;
+  // Count unique (intern, dept) pairs to avoid double-counting overrides.
+  const seen = new Set();
+  for (const r of rotations) {
+    const dept = activeDepts.find((d) => d.id === r.department_id);
+    if (!dept) continue;
+    seen.add(r.intern_id + ':' + r.department_id);
+  }
+  return { done: seen.size, expected, pct: expected ? Math.round((seen.size / expected) * 100) : 0 };
+}
+
 window.Core = {
   parseDate, toISODate, addDays, diffDays, internEndDate,
   findConflict, generateRotations,
   CSV_TEMPLATE, parseCsv, validateImportRow, parseBool,
   internCoverage, deptCoverage, attendanceSummary, attendanceLastN,
   rotationsInRange, rotationOnDate,
+  dailyRotationCounts, dailyAttendanceRates, overallCompletion,
 };

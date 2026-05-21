@@ -660,6 +660,126 @@ input[type="checkbox"] { width: auto; min-height: auto; transform: scale(1.3); a
   .sheet.open { transform: translate(-50%, 50%); }
 }
 
+/* ── Glass cards (chart containers) ──────────────────────────────────── */
+.glass-card {
+  position: relative;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  margin-bottom: 14px;
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+  isolation: isolate;
+}
+.glass-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 0% 0%, rgba(124, 58, 237, .07) 0%, transparent 50%),
+    radial-gradient(circle at 100% 100%, rgba(236, 72, 153, .05) 0%, transparent 50%);
+  pointer-events: none;
+  z-index: -1;
+}
+
+.chart-card { padding: 18px; }
+.chart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.chart-eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  color: var(--muted);
+}
+.chart-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin-top: 2px;
+}
+.chart-kpi { text-align: right; }
+.chart-kpi .v {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -.02em;
+  background: linear-gradient(135deg, var(--brand) 0%, var(--accent) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  line-height: 1;
+}
+.chart-kpi .l {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 4px;
+  font-weight: 500;
+}
+
+.chart-canvas-wrap {
+  position: relative;
+  height: 200px;
+  margin-top: 8px;
+}
+
+/* Donut layout */
+.dual-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.dual-grid > .glass-card { margin-bottom: 0; }
+.donut-wrap {
+  position: relative;
+  height: 180px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.donut-center {
+  position: absolute;
+  text-align: center;
+  pointer-events: none;
+}
+.donut-center .v {
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -.02em;
+  background: linear-gradient(135deg, var(--brand) 0%, var(--accent) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  line-height: 1;
+}
+.donut-center .l {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 4px;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  font-weight: 600;
+}
+.donut-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.donut-legend strong { color: var(--text); margin-left: 2px; font-weight: 700; }
+
+@media (min-width: 560px) {
+  .dual-grid { grid-template-columns: 1fr 1fr; }
+}
+
 /* ── Chart bars (horizontal, tappable) ───────────────────────────────── */
 .chart-list { display: flex; flex-direction: column; gap: 6px; }
 .bar-row {
@@ -820,25 +940,41 @@ input[type="checkbox"] { width: auto; min-height: auto; transform: scale(1.3); a
   --brand-2: #818CF8;
   --brand-dark: #C4B5FD;
   --brand-soft: #2E1065;
-  --brand-glow: rgba(167, 139, 250, .25);
+  --brand-glow: rgba(167, 139, 250, .3);
   --accent: #F472B6;
-  --bg: #0F0E17;
+  --bg: #0B0918;
   --bg-pattern:
-    radial-gradient(circle at 0% 0%,   rgba(76, 29, 149, .35) 0%, transparent 45%),
-    radial-gradient(circle at 100% 100%, rgba(30, 58, 138, .25) 0%, transparent 45%),
-    #0F0E17;
-  --surface: #1A1825;
-  --surface-elev: #211F30;
+    radial-gradient(ellipse 80% 60% at 0% 0%,    rgba(76, 29, 149, .35) 0%, transparent 60%),
+    radial-gradient(ellipse 60% 80% at 100% 30%, rgba(124, 58, 237, .18) 0%, transparent 60%),
+    radial-gradient(ellipse 80% 60% at 100% 100%, rgba(30, 58, 138, .25) 0%, transparent 60%),
+    #0B0918;
+  --surface: #15132A;
+  --surface-elev: #1D1B3A;
   --text: #F3F4F6;
   --muted: #9CA3AF;
-  --border: #2D2B3F;
+  --border: rgba(255, 255, 255, .08);
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .35), 0 1px 3px rgba(0, 0, 0, .25);
-  --shadow-md: 0 4px 10px rgba(0, 0, 0, .35), 0 2px 4px rgba(0, 0, 0, .25);
-  --shadow-lg: 0 12px 28px rgba(0, 0, 0, .5), 0 4px 10px rgba(0, 0, 0, .3);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, .4), 0 2px 6px rgba(0, 0, 0, .3);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, .55), 0 4px 12px rgba(0, 0, 0, .35);
   --shadow-glow: 0 8px 24px rgba(167, 139, 250, .35);
 
   color-scheme: dark;
+}
+
+[data-theme="dark"] .glass-card {
+  background: linear-gradient(135deg, rgba(255, 255, 255, .03), rgba(255, 255, 255, .01));
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, .08);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, .02),
+    0 16px 40px rgba(0, 0, 0, .35);
+}
+[data-theme="dark"] .glass-card::before {
+  background:
+    radial-gradient(circle at 0% 0%,   rgba(167, 139, 250, .12) 0%, transparent 50%),
+    radial-gradient(circle at 100% 100%, rgba(244, 114, 182, .08) 0%, transparent 50%);
 }
 
 [data-theme="dark"] .card,
