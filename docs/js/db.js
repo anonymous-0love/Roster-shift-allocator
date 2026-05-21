@@ -95,7 +95,45 @@ async function seedIfEmpty() {
   }
 }
 
+// Backfill new department fields on databases created before block_days /
+// concurrent_interns existed, and add any departments newly added to seed.json.
+// Matches by case-insensitive name so user-renamed depts stay independent.
+async function migrateDepartments() {
+  let existing = await getAll('departments');
+  const res = await fetch('data/departments.json');
+  if (!res.ok) return;
+  const seed = await res.json();
+  const seedByName = new Map(seed.map((d) => [d.name.toLowerCase(), d]));
+  const existingNames = new Set(existing.map((d) => d.name.toLowerCase()));
+
+  // 1) Backfill missing fields on existing rows.
+  for (const dept of existing) {
+    const s = seedByName.get(dept.name.toLowerCase());
+    let changed = false;
+    if (dept.block_days == null) {
+      dept.block_days = s?.block_days ?? 30;
+      changed = true;
+    }
+    if (dept.concurrent_interns == null) {
+      dept.concurrent_interns = s?.concurrent_interns ?? 1;
+      changed = true;
+    }
+    if (dept.coverage_note == null) {
+      dept.coverage_note = s?.coverage_note ?? '';
+      changed = true;
+    }
+    if (changed) await put('departments', dept);
+  }
+
+  // 2) Add departments present in seed but not in the DB yet.
+  for (const s of seed) {
+    if (!existingNames.has(s.name.toLowerCase())) {
+      await put('departments', { ...s });
+    }
+  }
+}
+
 window.DB = {
   open: openDB,
-  getAll, get, put, remove, getByIndex, clearAll, seedIfEmpty,
+  getAll, get, put, remove, getByIndex, clearAll, seedIfEmpty, migrateDepartments,
 };

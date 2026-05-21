@@ -349,16 +349,30 @@ async function renderInternDetail(internId) {
     const dept = deptById.get(r.department_id);
     const overrideTag = r.is_override ? '<span class="badge badge-override">override</span>' : '';
     const srcTag = `<span class="badge badge-${r.source}">${r.source}</span>`;
+    const staffTag = dept && (dept.concurrent_interns || 1) > 1
+      ? `<span class="badge" style="background:#FCE7F3;color:#9D174D">×${dept.concurrent_interns}</span>` : '';
+    const lenTag = dept ? `<span class="badge badge-manual">${dept.block_days || 30}d</span>` : '';
     return `
       <div class="card-row" data-rot="${r.id}">
-        <div class="grow">
+        <div class="grow" data-edit="${r.id}">
           <div class="title">${esc(dept?.name || '—')}</div>
-          <div class="sub">${r.start_date} → ${r.end_date}  ${srcTag} ${overrideTag}</div>
+          <div class="sub">${r.start_date} → ${r.end_date}  ${lenTag} ${staffTag} ${srcTag} ${overrideTag}</div>
           ${r.notes ? `<div class="sub" style="margin-top:4px">${esc(r.notes)}</div>` : ''}
         </div>
-        <button class="btn btn-danger" style="min-height:38px;padding:8px 12px;min-width:auto" data-del="${r.id}">✕</button>
+        <button class="btn btn-secondary" style="min-height:38px;padding:8px 10px;min-width:auto" data-edit-btn="${r.id}" aria-label="Edit">✎</button>
+        <button class="btn btn-danger" style="min-height:38px;padding:8px 10px;min-width:auto" data-del="${r.id}" aria-label="Delete">✕</button>
       </div>`;
   }).join('');
+  const openEdit = (id) => {
+    const rot = sorted.find((r) => r.id === id);
+    if (rot) openRotationForm(intern, rot);
+  };
+  $('#rotationList').querySelectorAll('[data-edit]').forEach((el) => {
+    el.onclick = (e) => { e.stopPropagation(); openEdit(+el.dataset.edit); };
+  });
+  $('#rotationList').querySelectorAll('[data-edit-btn]').forEach((btn) => {
+    btn.onclick = (e) => { e.stopPropagation(); openEdit(+btn.dataset.editBtn); };
+  });
   $('#rotationList').querySelectorAll('[data-del]').forEach((btn) => {
     btn.onclick = async (e) => {
       e.stopPropagation();
@@ -370,7 +384,17 @@ async function renderInternDetail(internId) {
   });
 }
 
-async function openRotationForm(intern) {
+// Build a department <option> label, including ×N staffing and 15/30d hints.
+function deptOptionLabel(d) {
+  const tags = [];
+  if ((d.concurrent_interns || 1) > 1) tags.push(`×${d.concurrent_interns}`);
+  tags.push(`${d.block_days || 30}d`);
+  if (!d.is_active) tags.push('inactive');
+  return `${d.name} — ${tags.join(' · ')}`;
+}
+
+async function openRotationForm(intern, existing = null) {
+  const isEdit = !!existing;
   const [departments, rotations] = await Promise.all([
     DB.getAll('departments'),
     DB.getByIndex('rotations', 'intern_id', intern.id),
@@ -378,47 +402,92 @@ async function openRotationForm(intern) {
   const depts = departments.sort((a, b) =>
     (b.rotation_priority || 0) - (a.rotation_priority || 0) || a.name.localeCompare(b.name));
 
+  // Suggest end date when user picks dept / start (uses dept.block_days).
+  const autoFillEndFromDept = () => {
+    const dept = depts.find((d) => d.id === +$('#rDept').value);
+    const startStr = $('#rStart').value;
+    if (!dept || !startStr) return;
+    const startD = Core.parseDate(startStr);
+    if (!startD) return;
+    const blockLen = dept.block_days || 30;
+    const endD = Core.addDays(startD, blockLen - 1);
+    // Only auto-fill if the field is empty or matches the previously-suggested value.
+    const currentEnd = $('#rEnd').value;
+    if (!currentEnd || currentEnd === $('#rEnd').dataset.suggested) {
+      const iso = Core.toISODate(endD);
+      $('#rEnd').value = iso;
+      $('#rEnd').dataset.suggested = iso;
+    }
+  };
+
   openSheet({
-    title: 'Add Rotation',
+    title: isEdit ? 'Edit Rotation' : 'Add Rotation',
     body: `
       <label class="field"><span class="lab">Department *</span>
         <select id="rDept">
-          ${depts.map((d) => `<option value="${d.id}">${esc(d.name)}${d.is_active ? '' : ' (inactive)'}</option>`).join('')}
-        </select></label>
+          ${depts.map((d) => `<option value="${d.id}" ${existing?.department_id === d.id ? 'selected' : ''}>${esc(deptOptionLabel(d))}</option>`).join('')}
+        </select>
+        <div id="rDeptHint" style="font-size:12px;color:var(--muted);margin-top:6px"></div>
+      </label>
       <div class="field-row">
         <label class="field"><span class="lab">Start *</span>
-          <input type="date" id="rStart" /></label>
+          <input type="date" id="rStart" value="${existing?.start_date ?? ''}" /></label>
         <label class="field"><span class="lab">End *</span>
-          <input type="date" id="rEnd" /></label>
+          <input type="date" id="rEnd" value="${existing?.end_date ?? ''}" /></label>
       </div>
       <label class="field"><span class="lab">Notes</span>
-        <textarea id="rNotes" rows="2" placeholder="Optional"></textarea></label>
+        <textarea id="rNotes" rows="2" placeholder="Optional">${esc(existing?.notes ?? '')}</textarea></label>
       <div id="rConflict" class="alert alert-warning" style="display:none">
-        <strong>Conflict:</strong> <span id="rConflictMsg"></span>
+        <strong>Already done:</strong> <span id="rConflictMsg"></span>
         <label style="display:flex;gap:8px;align-items:center;margin-top:6px">
           <input type="checkbox" id="rOverride" /> Record anyway (override)
         </label>
       </div>
+      ${isEdit ? `<button class="btn btn-danger btn-full" id="rDelete" style="margin-top:12px">Delete rotation</button>` : ''}
     `,
     footer: `
       <button class="btn btn-secondary" id="rCancel">Cancel</button>
-      <button class="btn" id="rSave">Save</button>`,
+      <button class="btn" id="rSave">${isEdit ? 'Save changes' : 'Add'}</button>`,
   });
   $('#rCancel').onclick = closeSheet;
+
+  const updateDeptHint = () => {
+    const dept = depts.find((d) => d.id === +$('#rDept').value);
+    if (!dept) return;
+    const bits = [`Block: ${dept.block_days || 30} days`];
+    if ((dept.concurrent_interns || 1) > 1) {
+      bits.push(`needs ${dept.concurrent_interns} interns concurrently`);
+    }
+    if (dept.coverage_note) bits.push(dept.coverage_note);
+    $('#rDeptHint').textContent = bits.join(' · ');
+  };
   const liveCheck = () => {
     const deptId = +$('#rDept').value;
-    const conflict = Core.findConflict(intern, deptId, rotations);
+    const conflict = Core.findConflict(intern, deptId, rotations, existing?.id ?? null);
     if (conflict) {
       const dn = depts.find((d) => d.id === deptId)?.name;
-      $('#rConflictMsg').textContent = `${intern.name} already rotated in ${dn} (${conflict.start_date}..${conflict.end_date}).`;
+      $('#rConflictMsg').textContent =
+        `${intern.name} already rotated in ${dn} (${conflict.start_date}..${conflict.end_date}).`;
       $('#rConflict').style.display = '';
     } else {
       $('#rConflict').style.display = 'none';
       $('#rOverride').checked = false;
     }
   };
-  $('#rDept').onchange = liveCheck;
+  $('#rDept').onchange = () => { updateDeptHint(); liveCheck(); if (!isEdit) autoFillEndFromDept(); };
+  $('#rStart').onchange = () => { if (!isEdit) autoFillEndFromDept(); };
+  updateDeptHint();
   liveCheck();
+
+  if (isEdit) {
+    $('#rDelete').onclick = async () => {
+      if (!(await confirmDialog('Delete this rotation?'))) return;
+      await DB.remove('rotations', existing.id);
+      closeSheet();
+      toast('Rotation deleted.', 'success');
+      render();
+    };
+  }
 
   $('#rSave').onclick = async () => {
     const deptId = +$('#rDept').value;
@@ -426,20 +495,21 @@ async function openRotationForm(intern) {
     const end = $('#rEnd').value;
     if (!deptId || !start || !end) { toast('Department, start, end are required.', 'warning'); return; }
     if (start > end) { toast('Start date is after end date.', 'warning'); return; }
-    const conflict = Core.findConflict(intern, deptId, rotations);
+    const conflict = Core.findConflict(intern, deptId, rotations, existing?.id ?? null);
     const override = $('#rOverride').checked;
-    if (conflict && !override) { toast('Conflict — tick override to save anyway.', 'warning'); return; }
+    if (conflict && !override) { toast('Already done — tick override to save anyway.', 'warning'); return; }
     await DB.put('rotations', {
+      ...(existing ?? {}),
       intern_id: intern.id,
       department_id: deptId,
       start_date: start,
       end_date: end,
-      source: 'manual',
+      source: existing?.source ?? 'manual',
       is_override: !!conflict,
       notes: $('#rNotes').value.trim(),
     });
     closeSheet();
-    toast('Rotation added.', 'success');
+    toast(isEdit ? 'Rotation updated.' : 'Rotation added.', 'success');
     render();
   };
 }
@@ -472,14 +542,27 @@ async function renderDepartments() {
   $('#deptList').innerHTML = depts
     .sort((a, b) =>
       (b.rotation_priority || 0) - (a.rotation_priority || 0) || a.name.localeCompare(b.name))
-    .map((d) => `
+    .map((d) => {
+      const concurrent = d.concurrent_interns || 1;
+      const blockLen = d.block_days || 30;
+      const staffBadge = concurrent > 1
+        ? `<span class="badge" style="background:#FCE7F3;color:#9D174D">×${concurrent} interns</span>` : '';
+      const lenBadge = `<span class="badge badge-manual">${blockLen}d block</span>`;
+      const noteLine = d.coverage_note
+        ? `<div style="font-size:11px;color:var(--brand-dark);margin-top:4px">${esc(d.coverage_note)}</div>` : '';
+      return `
       <label class="dept-row ${d.is_active ? '' : 'inactive'}">
         <input type="checkbox" data-id="${d.id}" ${d.is_active ? 'checked' : ''} />
         <div class="grow">
           <div style="font-weight:500">${esc(d.name)}</div>
-          <div style="font-size:12px;color:var(--muted);margin-top:2px">Priority ${d.rotation_priority || 1}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;align-items:center">
+            ${lenBadge} ${staffBadge}
+            <span style="font-size:11px;color:var(--muted)">Priority ${d.rotation_priority || 1}</span>
+          </div>
+          ${noteLine}
         </div>
-      </label>`).join('');
+      </label>`;
+    }).join('');
   $('#deptList').querySelectorAll('input[type=checkbox]').forEach((cb) => {
     cb.onchange = async () => {
       const id = +cb.dataset.id;
@@ -581,6 +664,7 @@ $('#csvFileInput').addEventListener('change', async (e) => {
   try {
     await DB.open();
     await DB.seedIfEmpty();
+    await DB.migrateDepartments();   // backfill new fields on existing DBs
   } catch (err) {
     toast('Storage init failed: ' + err.message, 'danger');
     console.error(err);

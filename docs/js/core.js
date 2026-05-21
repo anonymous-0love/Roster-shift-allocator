@@ -47,62 +47,94 @@ function findConflict(intern, departmentId, allRotations, excludeId = null) {
   return null;
 }
 
-// Generate rotations. mode='next' fills the first empty block; mode='year'
-// fills every empty block in the FMGE year. Never violates the constraint;
-// returns blocks it couldn't fill in `unfilled`.
-function generateRotations(intern, departments, existing, mode, blockDays = 30) {
+// Generate rotations using each department's own `block_days` (15 or 30).
+// Walks chronologically through the FMGE year, finding empty windows between
+// existing rotations and filling them with the highest-priority department
+// the intern hasn't done yet — whose block fits in the remaining window.
+//
+//   mode='next' fills only the first block placed; mode='year' fills as many
+//   blocks as possible across the whole FMGE year. Never violates the
+//   constraint; reports anything it couldn't fill in `unfilled`.
+function generateRotations(intern, departments, existing, mode) {
   if (!['next', 'year'].includes(mode)) throw new Error("mode must be 'next' or 'year'");
   const start = parseDate(intern.intern_start_date);
-  const end = internEndDate(intern);
+  const end = internEndDate(intern);                // start + 365 days (exclusive)
   if (!start || !end) throw new Error('Intern is missing intern_start_date.');
 
-  // Build the block calendar.
-  const blocks = [];
+  // Sort this intern's existing rotations chronologically so we can detect gaps.
+  const myRotations = existing
+    .filter((r) => r.intern_id === intern.id)
+    .map((r) => ({
+      start: parseDate(r.start_date),
+      end: parseDate(r.end_date),
+      dept_id: r.department_id,
+    }))
+    .filter((r) => r.start && r.end)
+    .sort((a, b) => a.start - b.start);
+
+  const coveredDeptIds = new Set(myRotations.map((r) => r.dept_id));
+
+  // Find empty windows in [start, end). lastDay is end-1 (inclusive).
+  const lastDay = addDays(end, -1);
+  const emptyWindows = [];
   let cursor = start;
-  while (cursor < end) {
-    const bEnd = new Date(Math.min(addDays(cursor, blockDays - 1).getTime(), addDays(end, -1).getTime()));
-    blocks.push({ start: cursor, end: bEnd });
-    cursor = addDays(cursor, blockDays);
+  for (const r of myRotations) {
+    if (cursor < r.start) {
+      emptyWindows.push({ start: cursor, end: addDays(r.start, -1) });
+    }
+    const next = addDays(r.end, 1);
+    if (next > cursor) cursor = next;
   }
+  if (cursor <= lastDay) emptyWindows.push({ start: cursor, end: lastDay });
 
-  const myRotations = existing.filter((r) => r.intern_id === intern.id);
-  const coveredDeptIds = new Set(myRotations.map((r) => r.department_id));
-
-  const overlapsExisting = (b) =>
-    myRotations.some((r) => {
-      const rs = parseDate(r.start_date), re = parseDate(r.end_date);
-      return rs && re && rs <= b.end && re >= b.start;
-    });
-
-  let emptyBlocks = blocks.filter((b) => !overlapsExisting(b));
-  if (mode === 'next') emptyBlocks = emptyBlocks.slice(0, 1);
-
-  const candidates = departments
+  // Candidate pool: active depts the intern hasn't covered. Sort by priority
+  // first, then longer blocks first (so big 30d depts get placed before tight
+  // remainders are left over).
+  let candidates = departments
     .filter((d) => d.is_active && !coveredDeptIds.has(d.id))
-    .sort((a, b) => (b.rotation_priority || 0) - (a.rotation_priority || 0) || a.name.localeCompare(b.name));
+    .sort((a, b) =>
+      (b.rotation_priority || 0) - (a.rotation_priority || 0) ||
+      (b.block_days || 30) - (a.block_days || 30) ||
+      a.name.localeCompare(b.name)
+    );
 
   const toCreate = [];
   const unfilled = [];
-  for (const b of emptyBlocks) {
-    if (!candidates.length) {
-      unfilled.push({
-        start_date: toISODate(b.start),
-        end_date: toISODate(b.end),
-        reason: 'No eligible departments remain in the FMGE year.',
+
+  for (const w of emptyWindows) {
+    let wStart = w.start;
+    while (wStart <= w.end) {
+      const remaining = diffDays(w.end, wStart) + 1;
+      // Find first candidate whose block fits; prefer largest fit by relying on
+      // the pre-sort order (priority then block_days desc).
+      const idx = candidates.findIndex((c) => (c.block_days || 30) <= remaining);
+      if (idx === -1) {
+        unfilled.push({
+          start_date: toISODate(wStart),
+          end_date: toISODate(w.end),
+          reason: candidates.length
+            ? 'No remaining eligible department fits this window.'
+            : 'No eligible departments remain in the FMGE year.',
+        });
+        break;
+      }
+      const dept = candidates.splice(idx, 1)[0];
+      const blockLen = dept.block_days || 30;
+      const bEnd = addDays(wStart, blockLen - 1);
+      toCreate.push({
+        intern_id: intern.id,
+        department_id: dept.id,
+        start_date: toISODate(wStart),
+        end_date: toISODate(bEnd),
+        source: 'generated',
+        is_override: false,
+        notes: `Auto-generated (${mode}).`,
       });
-      continue;
+      if (mode === 'next') return { toCreate, unfilled };
+      wStart = addDays(bEnd, 1);
     }
-    const dept = candidates.shift();
-    toCreate.push({
-      intern_id: intern.id,
-      department_id: dept.id,
-      start_date: toISODate(b.start),
-      end_date: toISODate(b.end),
-      source: 'generated',
-      is_override: false,
-      notes: `Auto-generated (${mode}).`,
-    });
   }
+
   return { toCreate, unfilled };
 }
 
