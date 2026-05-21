@@ -7,6 +7,51 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// Animate a number from 0 (or its current value) up to `target` on the given element.
+function animateNumber(el, target, duration = 700) {
+  if (!el) return;
+  const start = parseInt(el.dataset.last || '0', 10) || 0;
+  el.dataset.last = String(target);
+  if (target === start) { el.textContent = String(target); return; }
+  const t0 = performance.now();
+  const ease = (t) => 1 - Math.pow(1 - t, 3);
+  function step(now) {
+    const p = Math.min(1, (now - t0) / duration);
+    const v = Math.round(start + (target - start) * ease(p));
+    el.textContent = String(v);
+    if (p < 1) requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+}
+
+// Run progress-bar widths from 0 → target after a tick so the CSS transition fires.
+function animateProgressBars(container) {
+  if (!container) return;
+  container.querySelectorAll('.progress > div').forEach((bar) => {
+    const target = bar.dataset.pct || '0';
+    bar.style.width = '0%';
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => { bar.style.width = target + '%'; });
+    });
+  });
+}
+
+// Trigger the FAB scale-in spring whenever it appears.
+function showFab(handler) {
+  const fab = $('#fab');
+  fab.style.display = '';
+  fab.classList.remove('appear');
+  void fab.offsetWidth; // force reflow so the animation re-runs
+  fab.classList.add('appear');
+  fab.onclick = handler;
+}
+function hideFab() {
+  const fab = $('#fab');
+  fab.style.display = 'none';
+  fab.classList.remove('appear');
+  fab.onclick = null;
+}
+
 // ── Toast ─────────────────────────────────────────────────────────────────
 let _toastTimer = null;
 function toast(msg, kind = 'info') {
@@ -67,7 +112,7 @@ async function render() {
   $$('.section').forEach((s) => s.classList.remove('active'));
   $$('.bottom-nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === route.view || (route.view === 'detail' && a.dataset.view === 'interns')));
 
-  $('#fab').style.display = 'none';
+  hideFab();
 
   if (route.view === 'dashboard') {
     $('#view-dashboard').classList.add('active');
@@ -77,12 +122,10 @@ async function render() {
     $('#view-interns').classList.add('active');
     $('#pageTitle').textContent = 'FMGE Interns';
     await renderInternList();
-    $('#fab').style.display = '';
-    $('#fab').onclick = openInternForm;
+    showFab(() => openInternForm());
   } else if (route.view === 'detail') {
     $('#view-detail').classList.add('active');
     await renderInternDetail(route.internId);
-    $('#fab').style.display = '';
   } else if (route.view === 'departments') {
     $('#view-departments').classList.add('active');
     $('#pageTitle').textContent = 'Departments';
@@ -124,19 +167,22 @@ async function renderDashboard() {
     DB.getAll('departments'),
   ]);
   const active = departments.filter((d) => d.is_active);
-  $('#sInterns').textContent = interns.length;
-  $('#sRotations').textContent = rotations.length;
-  $('#sCovered').textContent = rotations.reduce((s, r) => s + 1, 0);
-  $('#sActive').textContent = active.length;
+  animateNumber($('#sInterns'), interns.length);
+  animateNumber($('#sRotations'), rotations.length);
+  animateNumber($('#sCovered'), rotations.length);
+  animateNumber($('#sActive'), active.length);
 
   const denom = active.length || 1;
   if (!interns.length) {
     $('#dashProgress').innerHTML = `
-      <div class="empty"><span class="ic">🎓</span>
-        No FMGE interns yet.<br>
-        <a href="#/interns">Add one</a> to start tracking rotations.</div>`;
+      <div class="empty">
+        <span class="ic">🎓</span>
+        <div class="ttl">No interns yet</div>
+        <div>Tap <a href="#/interns">Interns</a> below to add the first one.</div>
+      </div>`;
     return;
   }
+  $('#dashProgress').className = 'stagger';
   $('#dashProgress').innerHTML = interns.map((i) => {
     const myRots = rotations.filter((r) => r.intern_id === i.id);
     const covered = new Set(myRots.map((r) => r.department_id)).size;
@@ -146,25 +192,31 @@ async function renderDashboard() {
       <div class="card" onclick="location.hash='#/interns/${i.id}'">
         <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">
           <strong>${esc(i.name)}</strong>
-          <span style="font-size:13px;color:var(--muted)">${covered}/${active.length} depts</span>
+          <span style="font-size:13px;color:var(--muted);font-weight:600">${covered}/${active.length}</span>
         </div>
-        <div class="progress"><div style="width:${pct}%"></div></div>
-        <div style="font-size:12px;color:var(--muted);margin-top:6px">
-          FMGE year: ${i.intern_start_date || '—'} → ${endDate ? Core.toISODate(endDate) : '—'}
+        <div class="progress"><div data-pct="${pct}" style="width:0%"></div></div>
+        <div style="font-size:12px;color:var(--muted);margin-top:8px">
+          FMGE year · ${i.intern_start_date || '—'} → ${endDate ? Core.toISODate(endDate) : '—'}
         </div>
       </div>`;
   }).join('');
+  animateProgressBars($('#dashProgress'));
 }
 
 // ── Interns list ──────────────────────────────────────────────────────────
 async function renderInternList() {
   const [interns, rotations] = await Promise.all([DB.getAll('interns'), DB.getAll('rotations')]);
   if (!interns.length) {
+    $('#internList').className = '';
     $('#internList').innerHTML = `
-      <div class="empty"><span class="ic">🎓</span>
-        No interns yet. Tap <strong>+</strong> to add one.</div>`;
+      <div class="empty">
+        <span class="ic">🎓</span>
+        <div class="ttl">Add your first FMGE intern</div>
+        <div>Tap the <strong>+</strong> button to get started.</div>
+      </div>`;
     return;
   }
+  $('#internList').className = 'stagger';
   $('#internList').innerHTML = interns
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((i) => {
@@ -257,34 +309,42 @@ async function renderInternDetail(internId) {
 
   $('#detailHeader').innerHTML = `
     <div style="font-size:13px;color:var(--muted)">${esc(intern.email)}</div>
-    <div style="font-size:13px;color:var(--muted);margin-top:2px">
-      FMGE year: ${intern.intern_start_date} → ${endDate ? Core.toISODate(endDate) : '—'}
+    <div style="font-size:13px;color:var(--muted);margin-top:4px">
+      FMGE year · ${intern.intern_start_date} → ${endDate ? Core.toISODate(endDate) : '—'}
     </div>
-    <div class="stat-grid" style="margin-top:12px">
-      <div class="stat-tile"><div class="v">${covered.size}</div><div class="l">Covered</div></div>
-      <div class="stat-tile"><div class="v">${sorted.length}</div><div class="l">Rotations</div></div>
-      <div class="stat-tile"><div class="v">${activeCount}</div><div class="l">Active depts</div></div>
-      <div class="stat-tile"><div class="v">${remaining}</div><div class="l">Remaining</div></div>
+    <div class="stat-grid" style="margin-top:14px">
+      <div class="stat-tile"><div class="v" id="dCovered">0</div><div class="l">Covered</div></div>
+      <div class="stat-tile"><div class="v" id="dRots">0</div><div class="l">Rotations</div></div>
+      <div class="stat-tile"><div class="v" id="dActive">0</div><div class="l">Active</div></div>
+      <div class="stat-tile"><div class="v" id="dRemain">0</div><div class="l">Remaining</div></div>
     </div>`;
+  animateNumber($('#dCovered'), covered.size);
+  animateNumber($('#dRots'), sorted.length);
+  animateNumber($('#dActive'), activeCount);
+  animateNumber($('#dRemain'), remaining);
 
   $('#detailActions').innerHTML = `
-    <button class="btn btn-outline" id="aEdit">Edit</button>
-    <button class="btn btn-outline" id="aNext">Generate next</button>
-    <button class="btn" id="aYear">Generate full year</button>`;
+    <button class="btn btn-outline" id="aEdit">✎ Edit</button>
+    <button class="btn btn-outline" id="aNext">⚡ Next block</button>
+    <button class="btn" id="aYear">✨ Full year</button>`;
   $('#aEdit').onclick = () => openInternForm(intern);
   $('#aNext').onclick = () => doGenerate(intern, 'next');
   $('#aYear').onclick = () => doGenerate(intern, 'year');
 
-  $('#fab').onclick = () => openRotationForm(intern);
+  showFab(() => openRotationForm(intern));
 
   if (!sorted.length) {
+    $('#rotationList').className = '';
     $('#rotationList').innerHTML = `
-      <div class="empty"><span class="ic">📅</span>
-        No rotations yet. Tap <strong>+</strong> to add one,
-        or use <em>Generate full year</em> above.</div>`;
+      <div class="empty">
+        <span class="ic">📅</span>
+        <div class="ttl">No rotations yet</div>
+        <div>Tap <strong>+</strong> or <strong>✨ Full year</strong>.</div>
+      </div>`;
     return;
   }
   const deptById = new Map(departments.map((d) => [d.id, d]));
+  $('#rotationList').className = 'stagger';
   $('#rotationList').innerHTML = sorted.map((r) => {
     const dept = deptById.get(r.department_id);
     const overrideTag = r.is_override ? '<span class="badge badge-override">override</span>' : '';
@@ -296,7 +356,7 @@ async function renderInternDetail(internId) {
           <div class="sub">${r.start_date} → ${r.end_date}  ${srcTag} ${overrideTag}</div>
           ${r.notes ? `<div class="sub" style="margin-top:4px">${esc(r.notes)}</div>` : ''}
         </div>
-        <button class="btn btn-danger" style="min-height:36px;padding:6px 10px" data-del="${r.id}">✕</button>
+        <button class="btn btn-danger" style="min-height:38px;padding:8px 12px;min-width:auto" data-del="${r.id}">✕</button>
       </div>`;
   }).join('');
   $('#rotationList').querySelectorAll('[data-del]').forEach((btn) => {
@@ -408,6 +468,7 @@ async function doGenerate(intern, mode) {
 // ── Departments ───────────────────────────────────────────────────────────
 async function renderDepartments() {
   const depts = await DB.getAll('departments');
+  $('#deptList').className = 'dept-list stagger';
   $('#deptList').innerHTML = depts
     .sort((a, b) =>
       (b.rotation_priority || 0) - (a.rotation_priority || 0) || a.name.localeCompare(b.name))
@@ -415,8 +476,8 @@ async function renderDepartments() {
       <label class="dept-row ${d.is_active ? '' : 'inactive'}">
         <input type="checkbox" data-id="${d.id}" ${d.is_active ? 'checked' : ''} />
         <div class="grow">
-          <div>${esc(d.name)}</div>
-          <div style="font-size:12px;color:var(--muted)">Priority: ${d.rotation_priority || 1}</div>
+          <div style="font-weight:500">${esc(d.name)}</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px">Priority ${d.rotation_priority || 1}</div>
         </div>
       </label>`).join('');
   $('#deptList').querySelectorAll('input[type=checkbox]').forEach((cb) => {
