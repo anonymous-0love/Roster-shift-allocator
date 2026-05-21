@@ -1,0 +1,25 @@
+{
+  "name": "FMGE Rotation Tracker",
+  "short_name": "FMGE Tracker",
+  "description": "Track FMGE intern department rotations with the no-same-department-within-12-months rule.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#6D28D9",
+  "background_color": "#F7F7FB",
+  "icons": [
+    {
+      "src": "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'><rect width='192' height='192' rx='32' fill='%236D28D9'/><text x='96' y='128' font-size='110' text-anchor='middle' fill='white' font-family='Arial, sans-serif' font-weight='700'>FMGE</text></svg>",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><rect width='512' height='512' rx='88' fill='%236D28D9'/><text x='256' y='340' font-size='280' text-anchor='middle' fill='white' font-family='Arial, sans-serif' font-weight='700'>F</text></svg>",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

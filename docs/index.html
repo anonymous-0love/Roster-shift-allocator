@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#6D28D9" />
+  <title>FMGE Rotation Tracker</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+
+<div class="app-bar">
+  <h1 id="pageTitle">Dashboard</h1>
+  <button class="ab-action" id="abMenu" title="Menu" aria-label="Menu">⋮</button>
+</div>
+
+<main>
+  <!-- ── Dashboard ──────────────────────────────────────────────────── -->
+  <section class="section" id="view-dashboard">
+    <div class="stat-grid">
+      <div class="stat-tile"><div class="v" id="sInterns">0</div><div class="l">Interns</div></div>
+      <div class="stat-tile"><div class="v" id="sRotations">0</div><div class="l">Rotations</div></div>
+      <div class="stat-tile"><div class="v" id="sCovered">0</div><div class="l">Dept-coverings</div></div>
+      <div class="stat-tile"><div class="v" id="sActive">0</div><div class="l">Active depts</div></div>
+    </div>
+    <h2 class="section-title">Per-intern progress</h2>
+    <div id="dashProgress"></div>
+  </section>
+
+  <!-- ── Interns ────────────────────────────────────────────────────── -->
+  <section class="section" id="view-interns">
+    <div id="internList"></div>
+  </section>
+
+  <!-- ── Intern detail ──────────────────────────────────────────────── -->
+  <section class="section" id="view-detail">
+    <div class="card" id="detailHeader"></div>
+    <div class="btn-row" id="detailActions"></div>
+    <h2 class="section-title">Rotations</h2>
+    <div id="rotationList"></div>
+  </section>
+
+  <!-- ── Departments ────────────────────────────────────────────────── -->
+  <section class="section" id="view-departments">
+    <p class="alert alert-info" style="margin-bottom:12px">
+      Toggle which departments are active. Active departments are the candidates
+      used when auto-generating rotations.
+    </p>
+    <div class="dept-list" id="deptList"></div>
+  </section>
+</main>
+
+<!-- Floating action button (context-aware) -->
+<button class="fab" id="fab" style="display:none" aria-label="Add">+</button>
+
+<!-- Bottom nav -->
+<nav class="bottom-nav">
+  <a href="#/" data-view="dashboard"><span class="ic">📊</span><span>Dashboard</span></a>
+  <a href="#/interns" data-view="interns"><span class="ic">🎓</span><span>Interns</span></a>
+  <a href="#/departments" data-view="departments"><span class="ic">🏥</span><span>Depts</span></a>
+</nav>
+
+<!-- Generic sheet (used as modal on small screens, centered on tablet+) -->
+<div class="sheet-backdrop" id="sheetBackdrop"></div>
+<aside class="sheet" id="sheet" role="dialog" aria-modal="true">
+  <div class="sheet-handle"></div>
+  <div class="sheet-header"><h3 id="sheetTitle"></h3><button class="btn btn-secondary" id="sheetClose">✕</button></div>
+  <div class="sheet-body" id="sheetBody"></div>
+  <div class="sheet-footer" id="sheetFooter"></div>
+</aside>
+
+<!-- Hidden file input for CSV upload -->
+<input type="file" id="csvFileInput" accept=".csv" style="display:none" />
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
+
+<script src="js/db.js"></script>
+<script src="js/core.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

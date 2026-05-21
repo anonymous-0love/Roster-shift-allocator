@@ -1,0 +1,528 @@
+// View glue. Hash-routed; each route renders into the matching <section>.
+// Read state from IndexedDB on every route change — simple & correct.
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// ── Toast ─────────────────────────────────────────────────────────────────
+let _toastTimer = null;
+function toast(msg, kind = 'info') {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.style.background = kind === 'danger' ? '#991B1B'
+                       : kind === 'warning' ? '#92400E'
+                       : kind === 'success' ? '#065F46'
+                       : '#1F2937';
+  el.classList.add('show');
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+}
+
+// ── Sheet (mobile modal) ──────────────────────────────────────────────────
+let _sheetOnSave = null;
+function openSheet({ title, body, footer, onSave }) {
+  $('#sheetTitle').textContent = title;
+  $('#sheetBody').innerHTML = body;
+  $('#sheetFooter').innerHTML = footer ?? '';
+  _sheetOnSave = onSave ?? null;
+  $('#sheetBackdrop').classList.add('open');
+  $('#sheet').classList.add('open');
+}
+function closeSheet() {
+  $('#sheet').classList.remove('open');
+  $('#sheetBackdrop').classList.remove('open');
+  _sheetOnSave = null;
+}
+$('#sheetClose').addEventListener('click', closeSheet);
+$('#sheetBackdrop').addEventListener('click', closeSheet);
+
+async function confirmDialog(message) {
+  return new Promise((resolve) => {
+    openSheet({
+      title: 'Confirm',
+      body: `<p>${esc(message)}</p>`,
+      footer: `
+        <button class="btn btn-secondary" id="cnfNo">Cancel</button>
+        <button class="btn btn-danger" id="cnfYes">Confirm</button>`,
+    });
+    $('#cnfNo').addEventListener('click', () => { closeSheet(); resolve(false); });
+    $('#cnfYes').addEventListener('click', () => { closeSheet(); resolve(true); });
+  });
+}
+
+// ── Routing ───────────────────────────────────────────────────────────────
+function currentRoute() {
+  const h = location.hash || '#/';
+  const m = h.match(/^#\/(interns(?:\/(\d+))?|departments)?$/);
+  if (!m || !m[1]) return { view: 'dashboard' };
+  if (m[1].startsWith('interns')) return { view: m[2] ? 'detail' : 'interns', internId: m[2] ? +m[2] : null };
+  return { view: m[1] };
+}
+
+async function render() {
+  const route = currentRoute();
+  $$('.section').forEach((s) => s.classList.remove('active'));
+  $$('.bottom-nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === route.view || (route.view === 'detail' && a.dataset.view === 'interns')));
+
+  $('#fab').style.display = 'none';
+
+  if (route.view === 'dashboard') {
+    $('#view-dashboard').classList.add('active');
+    $('#pageTitle').textContent = 'Dashboard';
+    await renderDashboard();
+  } else if (route.view === 'interns') {
+    $('#view-interns').classList.add('active');
+    $('#pageTitle').textContent = 'FMGE Interns';
+    await renderInternList();
+    $('#fab').style.display = '';
+    $('#fab').onclick = openInternForm;
+  } else if (route.view === 'detail') {
+    $('#view-detail').classList.add('active');
+    await renderInternDetail(route.internId);
+    $('#fab').style.display = '';
+  } else if (route.view === 'departments') {
+    $('#view-departments').classList.add('active');
+    $('#pageTitle').textContent = 'Departments';
+    await renderDepartments();
+  }
+}
+window.addEventListener('hashchange', render);
+
+// ── App-bar menu ──────────────────────────────────────────────────────────
+$('#abMenu').addEventListener('click', () => {
+  openSheet({
+    title: 'Options',
+    body: `
+      <button class="btn btn-secondary btn-full" id="mImport" style="margin-bottom:8px">📥 Import rotations from CSV</button>
+      <button class="btn btn-secondary btn-full" id="mTemplate" style="margin-bottom:8px">⬇ Download CSV template</button>
+      <button class="btn btn-secondary btn-full" id="mExport" style="margin-bottom:8px">⬆ Export all rotations to CSV</button>
+      <button class="btn btn-secondary btn-full" id="mReset">↺ Reset all local data</button>`,
+    footer: `<button class="btn btn-secondary btn-full" id="mClose">Close</button>`,
+  });
+  $('#mClose').onclick = closeSheet;
+  $('#mImport').onclick = () => { closeSheet(); $('#csvFileInput').click(); };
+  $('#mTemplate').onclick = downloadCsvTemplate;
+  $('#mExport').onclick = exportAllCsv;
+  $('#mReset').onclick = async () => {
+    closeSheet();
+    if (!(await confirmDialog('Erase all interns, rotations, and department settings? This cannot be undone.'))) return;
+    await DB.clearAll();
+    await DB.seedIfEmpty();
+    toast('All local data erased.', 'success');
+    render();
+  };
+});
+
+// ── Dashboard ─────────────────────────────────────────────────────────────
+async function renderDashboard() {
+  const [interns, rotations, departments] = await Promise.all([
+    DB.getAll('interns'),
+    DB.getAll('rotations'),
+    DB.getAll('departments'),
+  ]);
+  const active = departments.filter((d) => d.is_active);
+  $('#sInterns').textContent = interns.length;
+  $('#sRotations').textContent = rotations.length;
+  $('#sCovered').textContent = rotations.reduce((s, r) => s + 1, 0);
+  $('#sActive').textContent = active.length;
+
+  const denom = active.length || 1;
+  if (!interns.length) {
+    $('#dashProgress').innerHTML = `
+      <div class="empty"><span class="ic">🎓</span>
+        No FMGE interns yet.<br>
+        <a href="#/interns">Add one</a> to start tracking rotations.</div>`;
+    return;
+  }
+  $('#dashProgress').innerHTML = interns.map((i) => {
+    const myRots = rotations.filter((r) => r.intern_id === i.id);
+    const covered = new Set(myRots.map((r) => r.department_id)).size;
+    const pct = Math.min(100, Math.round((covered / denom) * 100));
+    const endDate = Core.internEndDate(i);
+    return `
+      <div class="card" onclick="location.hash='#/interns/${i.id}'">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">
+          <strong>${esc(i.name)}</strong>
+          <span style="font-size:13px;color:var(--muted)">${covered}/${active.length} depts</span>
+        </div>
+        <div class="progress"><div style="width:${pct}%"></div></div>
+        <div style="font-size:12px;color:var(--muted);margin-top:6px">
+          FMGE year: ${i.intern_start_date || '—'} → ${endDate ? Core.toISODate(endDate) : '—'}
+        </div>
+      </div>`;
+  }).join('');
+}
+
+// ── Interns list ──────────────────────────────────────────────────────────
+async function renderInternList() {
+  const [interns, rotations] = await Promise.all([DB.getAll('interns'), DB.getAll('rotations')]);
+  if (!interns.length) {
+    $('#internList').innerHTML = `
+      <div class="empty"><span class="ic">🎓</span>
+        No interns yet. Tap <strong>+</strong> to add one.</div>`;
+    return;
+  }
+  $('#internList').innerHTML = interns
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((i) => {
+      const count = rotations.filter((r) => r.intern_id === i.id).length;
+      return `
+        <div class="card-row" onclick="location.hash='#/interns/${i.id}'">
+          <div class="grow">
+            <div class="title">${esc(i.name)}</div>
+            <div class="sub">${esc(i.email || '')}${i.intern_start_date ? ` · FMGE from ${i.intern_start_date}` : ''}</div>
+          </div>
+          <span class="badge-count">${count}</span>
+          <span class="chev">›</span>
+        </div>`;
+    }).join('');
+}
+
+function openInternForm(existing = null) {
+  const isEdit = !!existing;
+  openSheet({
+    title: isEdit ? 'Edit Intern' : 'New FMGE Intern',
+    body: `
+      <label class="field"><span class="lab">Full name *</span>
+        <input type="text" id="fName" value="${esc(existing?.name ?? '')}" placeholder="Dr. Kiran Bose" /></label>
+      <label class="field"><span class="lab">Email *</span>
+        <input type="email" id="fEmail" value="${esc(existing?.email ?? '')}" placeholder="kiran@hospital.com" /></label>
+      <label class="field"><span class="lab">FMGE start date *</span>
+        <input type="date" id="fStart" value="${existing?.intern_start_date ?? ''}" />
+        <span style="font-size:12px;color:var(--muted)">The 12-month no-repeat window starts here.</span></label>
+      ${isEdit ? '<button class="btn btn-danger btn-full" id="fDelete" style="margin-top:14px">Delete intern</button>' : ''}
+    `,
+    footer: `
+      <button class="btn btn-secondary" id="fCancel">Cancel</button>
+      <button class="btn" id="fSave">${isEdit ? 'Save' : 'Add'}</button>`,
+  });
+  $('#fCancel').onclick = closeSheet;
+  if (isEdit) {
+    $('#fDelete').onclick = async () => {
+      if (!(await confirmDialog(`Delete ${existing.name}? Their rotations will also be removed.`))) return;
+      const allRots = await DB.getByIndex('rotations', 'intern_id', existing.id);
+      for (const r of allRots) await DB.remove('rotations', r.id);
+      await DB.remove('interns', existing.id);
+      closeSheet();
+      toast('Intern deleted.', 'success');
+      location.hash = '#/interns';
+    };
+  }
+  $('#fSave').onclick = async () => {
+    const name = $('#fName').value.trim();
+    const email = $('#fEmail').value.trim().toLowerCase();
+    const start = $('#fStart').value;
+    if (!name || !email || !start) { toast('Name, email, and start date are required.', 'warning'); return; }
+    try {
+      const saved = await DB.put('interns', {
+        ...(existing ?? {}),
+        name, email, intern_start_date: start,
+      });
+      closeSheet();
+      toast(existing ? 'Intern updated.' : 'Intern added.', 'success');
+      if (!existing) location.hash = `#/interns/${saved.id}`;
+      else render();
+    } catch (err) {
+      const msg = String(err?.message || err);
+      if (msg.includes('unique')) toast('An intern with that email already exists.', 'danger');
+      else toast(msg, 'danger');
+    }
+  };
+}
+
+// ── Intern detail ─────────────────────────────────────────────────────────
+async function renderInternDetail(internId) {
+  const [intern, departments, rotations] = await Promise.all([
+    DB.get('interns', internId),
+    DB.getAll('departments'),
+    DB.getByIndex('rotations', 'intern_id', internId),
+  ]);
+  if (!intern) {
+    $('#pageTitle').textContent = 'Not found';
+    $('#detailHeader').innerHTML = '<div class="empty">Intern not found.</div>';
+    $('#detailActions').innerHTML = '';
+    $('#rotationList').innerHTML = '';
+    return;
+  }
+  $('#pageTitle').textContent = intern.name;
+
+  const sorted = [...rotations].sort((a, b) => a.start_date.localeCompare(b.start_date));
+  const covered = new Set(sorted.map((r) => r.department_id));
+  const activeCount = departments.filter((d) => d.is_active).length;
+  const remaining = activeCount - covered.size;
+  const endDate = Core.internEndDate(intern);
+
+  $('#detailHeader').innerHTML = `
+    <div style="font-size:13px;color:var(--muted)">${esc(intern.email)}</div>
+    <div style="font-size:13px;color:var(--muted);margin-top:2px">
+      FMGE year: ${intern.intern_start_date} → ${endDate ? Core.toISODate(endDate) : '—'}
+    </div>
+    <div class="stat-grid" style="margin-top:12px">
+      <div class="stat-tile"><div class="v">${covered.size}</div><div class="l">Covered</div></div>
+      <div class="stat-tile"><div class="v">${sorted.length}</div><div class="l">Rotations</div></div>
+      <div class="stat-tile"><div class="v">${activeCount}</div><div class="l">Active depts</div></div>
+      <div class="stat-tile"><div class="v">${remaining}</div><div class="l">Remaining</div></div>
+    </div>`;
+
+  $('#detailActions').innerHTML = `
+    <button class="btn btn-outline" id="aEdit">Edit</button>
+    <button class="btn btn-outline" id="aNext">Generate next</button>
+    <button class="btn" id="aYear">Generate full year</button>`;
+  $('#aEdit').onclick = () => openInternForm(intern);
+  $('#aNext').onclick = () => doGenerate(intern, 'next');
+  $('#aYear').onclick = () => doGenerate(intern, 'year');
+
+  $('#fab').onclick = () => openRotationForm(intern);
+
+  if (!sorted.length) {
+    $('#rotationList').innerHTML = `
+      <div class="empty"><span class="ic">📅</span>
+        No rotations yet. Tap <strong>+</strong> to add one,
+        or use <em>Generate full year</em> above.</div>`;
+    return;
+  }
+  const deptById = new Map(departments.map((d) => [d.id, d]));
+  $('#rotationList').innerHTML = sorted.map((r) => {
+    const dept = deptById.get(r.department_id);
+    const overrideTag = r.is_override ? '<span class="badge badge-override">override</span>' : '';
+    const srcTag = `<span class="badge badge-${r.source}">${r.source}</span>`;
+    return `
+      <div class="card-row" data-rot="${r.id}">
+        <div class="grow">
+          <div class="title">${esc(dept?.name || '—')}</div>
+          <div class="sub">${r.start_date} → ${r.end_date}  ${srcTag} ${overrideTag}</div>
+          ${r.notes ? `<div class="sub" style="margin-top:4px">${esc(r.notes)}</div>` : ''}
+        </div>
+        <button class="btn btn-danger" style="min-height:36px;padding:6px 10px" data-del="${r.id}">✕</button>
+      </div>`;
+  }).join('');
+  $('#rotationList').querySelectorAll('[data-del]').forEach((btn) => {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      if (!(await confirmDialog('Delete this rotation?'))) return;
+      await DB.remove('rotations', +btn.dataset.del);
+      toast('Rotation deleted.', 'success');
+      render();
+    };
+  });
+}
+
+async function openRotationForm(intern) {
+  const [departments, rotations] = await Promise.all([
+    DB.getAll('departments'),
+    DB.getByIndex('rotations', 'intern_id', intern.id),
+  ]);
+  const depts = departments.sort((a, b) =>
+    (b.rotation_priority || 0) - (a.rotation_priority || 0) || a.name.localeCompare(b.name));
+
+  openSheet({
+    title: 'Add Rotation',
+    body: `
+      <label class="field"><span class="lab">Department *</span>
+        <select id="rDept">
+          ${depts.map((d) => `<option value="${d.id}">${esc(d.name)}${d.is_active ? '' : ' (inactive)'}</option>`).join('')}
+        </select></label>
+      <div class="field-row">
+        <label class="field"><span class="lab">Start *</span>
+          <input type="date" id="rStart" /></label>
+        <label class="field"><span class="lab">End *</span>
+          <input type="date" id="rEnd" /></label>
+      </div>
+      <label class="field"><span class="lab">Notes</span>
+        <textarea id="rNotes" rows="2" placeholder="Optional"></textarea></label>
+      <div id="rConflict" class="alert alert-warning" style="display:none">
+        <strong>Conflict:</strong> <span id="rConflictMsg"></span>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:6px">
+          <input type="checkbox" id="rOverride" /> Record anyway (override)
+        </label>
+      </div>
+    `,
+    footer: `
+      <button class="btn btn-secondary" id="rCancel">Cancel</button>
+      <button class="btn" id="rSave">Save</button>`,
+  });
+  $('#rCancel').onclick = closeSheet;
+  const liveCheck = () => {
+    const deptId = +$('#rDept').value;
+    const conflict = Core.findConflict(intern, deptId, rotations);
+    if (conflict) {
+      const dn = depts.find((d) => d.id === deptId)?.name;
+      $('#rConflictMsg').textContent = `${intern.name} already rotated in ${dn} (${conflict.start_date}..${conflict.end_date}).`;
+      $('#rConflict').style.display = '';
+    } else {
+      $('#rConflict').style.display = 'none';
+      $('#rOverride').checked = false;
+    }
+  };
+  $('#rDept').onchange = liveCheck;
+  liveCheck();
+
+  $('#rSave').onclick = async () => {
+    const deptId = +$('#rDept').value;
+    const start = $('#rStart').value;
+    const end = $('#rEnd').value;
+    if (!deptId || !start || !end) { toast('Department, start, end are required.', 'warning'); return; }
+    if (start > end) { toast('Start date is after end date.', 'warning'); return; }
+    const conflict = Core.findConflict(intern, deptId, rotations);
+    const override = $('#rOverride').checked;
+    if (conflict && !override) { toast('Conflict — tick override to save anyway.', 'warning'); return; }
+    await DB.put('rotations', {
+      intern_id: intern.id,
+      department_id: deptId,
+      start_date: start,
+      end_date: end,
+      source: 'manual',
+      is_override: !!conflict,
+      notes: $('#rNotes').value.trim(),
+    });
+    closeSheet();
+    toast('Rotation added.', 'success');
+    render();
+  };
+}
+
+async function doGenerate(intern, mode) {
+  if (!(await confirmDialog(mode === 'year'
+    ? `Auto-fill every empty block in ${intern.name}'s FMGE year?`
+    : `Auto-assign the next empty block for ${intern.name}?`))) return;
+  const [departments, rotations] = await Promise.all([
+    DB.getAll('departments'),
+    DB.getByIndex('rotations', 'intern_id', intern.id),
+  ]);
+  let result;
+  try {
+    result = Core.generateRotations(intern, departments, rotations, mode);
+  } catch (err) { toast(err.message, 'danger'); return; }
+  for (const r of result.toCreate) await DB.put('rotations', r);
+  const c = result.toCreate.length;
+  const u = result.unfilled.length;
+  if (c === 0 && u === 0) toast('No empty blocks to fill.', 'info');
+  else if (u > 0) toast(`Created ${c}; ${u} block(s) unfilled (no eligible departments).`, 'warning');
+  else toast(`Created ${c} rotation(s).`, 'success');
+  render();
+}
+
+// ── Departments ───────────────────────────────────────────────────────────
+async function renderDepartments() {
+  const depts = await DB.getAll('departments');
+  $('#deptList').innerHTML = depts
+    .sort((a, b) =>
+      (b.rotation_priority || 0) - (a.rotation_priority || 0) || a.name.localeCompare(b.name))
+    .map((d) => `
+      <label class="dept-row ${d.is_active ? '' : 'inactive'}">
+        <input type="checkbox" data-id="${d.id}" ${d.is_active ? 'checked' : ''} />
+        <div class="grow">
+          <div>${esc(d.name)}</div>
+          <div style="font-size:12px;color:var(--muted)">Priority: ${d.rotation_priority || 1}</div>
+        </div>
+      </label>`).join('');
+  $('#deptList').querySelectorAll('input[type=checkbox]').forEach((cb) => {
+    cb.onchange = async () => {
+      const id = +cb.dataset.id;
+      const dept = await DB.get('departments', id);
+      dept.is_active = cb.checked;
+      await DB.put('departments', dept);
+      cb.closest('.dept-row').classList.toggle('inactive', !cb.checked);
+    };
+  });
+}
+
+// ── CSV import / export ───────────────────────────────────────────────────
+function downloadBlob(name, content, type = 'text/csv') {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1000);
+}
+function downloadCsvTemplate() {
+  closeSheet();
+  downloadBlob('intern_rotations_template.csv', Core.CSV_TEMPLATE);
+}
+async function exportAllCsv() {
+  closeSheet();
+  const [interns, departments, rotations] = await Promise.all([
+    DB.getAll('interns'), DB.getAll('departments'), DB.getAll('rotations'),
+  ]);
+  const internById = new Map(interns.map((i) => [i.id, i]));
+  const deptById = new Map(departments.map((d) => [d.id, d]));
+  let csv = 'intern_email,department_name,start_date,end_date,notes,source,is_override\n';
+  for (const r of rotations) {
+    const i = internById.get(r.intern_id);
+    const d = deptById.get(r.department_id);
+    if (!i || !d) continue;
+    const safe = (s) => (s ?? '').includes(',') || (s ?? '').includes('"')
+      ? `"${String(s).replace(/"/g, '""')}"` : (s ?? '');
+    csv += [i.email, d.name, r.start_date, r.end_date, safe(r.notes || ''), r.source, r.is_override].join(',') + '\n';
+  }
+  downloadBlob(`rotations_${Core.toISODate(new Date())}.csv`, csv);
+  toast(`Exported ${rotations.length} rotations.`, 'success');
+}
+
+$('#csvFileInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const text = await file.text();
+  const { headers, rows } = Core.parseCsv(text);
+  const required = ['intern_email', 'department_name', 'start_date', 'end_date'];
+  const missing = required.filter((c) => !headers.includes(c));
+  if (missing.length) { toast(`CSV is missing columns: ${missing.join(', ')}`, 'danger'); return; }
+
+  const [interns, departments] = await Promise.all([DB.getAll('interns'), DB.getAll('departments')]);
+  const internsByEmail = new Map(interns.map((i) => [i.email.toLowerCase(), i]));
+  const skipped = [];
+  let imported = 0, overridden = 0;
+
+  for (let idx = 0; idx < rows.length; idx++) {
+    const row = rows[idx];
+    const intern = internsByEmail.get((row.intern_email || '').toLowerCase());
+    const existing = await DB.getAll('rotations');  // refresh to see prior inserts
+    const validation = Core.validateImportRow(row, intern, departments, existing);
+    if (!validation.ok) {
+      skipped.push({ row: idx + 2, email: row.intern_email, dept: row.department_name, reason: validation.reason });
+      continue;
+    }
+    await DB.put('rotations', validation.rotation);
+    imported++;
+    if (validation.rotation.is_override) overridden++;
+  }
+
+  openSheet({
+    title: 'Import result',
+    body: `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <span class="badge" style="background:var(--brand-soft);color:var(--brand-dark)">Imported: ${imported}</span>
+        ${overridden ? `<span class="badge badge-override">Override: ${overridden}</span>` : ''}
+        ${skipped.length ? `<span class="badge" style="background:#FEE2E2;color:#991B1B">Skipped: ${skipped.length}</span>` : ''}
+      </div>
+      ${skipped.length ? `
+        <div style="font-weight:600;margin-bottom:6px;font-size:14px">Skipped rows</div>
+        ${skipped.map((s) => `
+          <div style="border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:6px;font-size:13px">
+            <div><strong>Row ${s.row}</strong> — ${esc(s.email)} → ${esc(s.dept)}</div>
+            <div style="color:var(--danger);margin-top:2px">${esc(s.reason)}</div>
+          </div>`).join('')}
+      ` : '<p style="color:var(--muted);margin:0">All rows imported successfully.</p>'}`,
+    footer: `<button class="btn btn-full" id="rDone">Done</button>`,
+  });
+  $('#rDone').onclick = () => { closeSheet(); render(); };
+});
+
+// ── Bootstrap ─────────────────────────────────────────────────────────────
+(async function init() {
+  try {
+    await DB.open();
+    await DB.seedIfEmpty();
+  } catch (err) {
+    toast('Storage init failed: ' + err.message, 'danger');
+    console.error(err);
+  }
+  render();
+})();
