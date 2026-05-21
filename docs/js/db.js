@@ -2,7 +2,7 @@
 // Auto-incrementing integer keys; objects stored as-is.
 
 const DB_NAME = 'fmge-rotations';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let _dbPromise = null;
 
@@ -12,6 +12,8 @@ function openDB() {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (e) => {
       const db = e.target.result;
+      // Each block is idempotent — new stores get created on fresh installs
+      // AND when upgrading older versions, without disturbing existing data.
       if (!db.objectStoreNames.contains('departments')) {
         db.createObjectStore('departments', { keyPath: 'id', autoIncrement: true });
       }
@@ -23,6 +25,13 @@ function openDB() {
         const s = db.createObjectStore('rotations', { keyPath: 'id', autoIncrement: true });
         s.createIndex('intern_id', 'intern_id', { unique: false });
         s.createIndex('intern_dept', ['intern_id', 'department_id'], { unique: false });
+      }
+      if (!db.objectStoreNames.contains('attendance')) {
+        const s = db.createObjectStore('attendance', { keyPath: 'id', autoIncrement: true });
+        s.createIndex('intern_id', 'intern_id', { unique: false });
+        s.createIndex('date', 'date', { unique: false });
+        // One status per intern per date; upsert via setAttendance().
+        s.createIndex('intern_date', ['intern_id', 'date'], { unique: true });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -74,12 +83,34 @@ async function getByIndex(storeName, indexName, key) {
 }
 
 async function clearAll() {
-  const { departments, interns, rotations } = await tx(['departments', 'interns', 'rotations'], 'readwrite');
+  const { departments, interns, rotations, attendance } =
+    await tx(['departments', 'interns', 'rotations', 'attendance'], 'readwrite');
   await Promise.all([
     reqAsPromise(departments.clear()),
     reqAsPromise(interns.clear()),
     reqAsPromise(rotations.clear()),
+    reqAsPromise(attendance.clear()),
   ]);
+}
+
+// Upsert one attendance record. status is 'present' | 'absent' | 'leave'.
+async function setAttendance(intern_id, date, status, notes = '') {
+  const existing = await getByIndex('attendance', 'intern_date', [intern_id, date]);
+  const row = {
+    intern_id,
+    date,
+    status,
+    notes,
+    updated_at: new Date().toISOString(),
+  };
+  if (existing.length) row.id = existing[0].id;
+  return put('attendance', row);
+}
+
+// Remove an attendance record (when toggling off a marked status).
+async function removeAttendance(intern_id, date) {
+  const existing = await getByIndex('attendance', 'intern_date', [intern_id, date]);
+  if (existing.length) await remove('attendance', existing[0].id);
 }
 
 // First-run seed: populate departments from data/departments.json. Idempotent.
@@ -136,4 +167,5 @@ async function migrateDepartments() {
 window.DB = {
   open: openDB,
   getAll, get, put, remove, getByIndex, clearAll, seedIfEmpty, migrateDepartments,
+  setAttendance, removeAttendance,
 };

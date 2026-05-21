@@ -27,8 +27,9 @@ function animateNumber(el, target, duration = 700) {
 // Run progress-bar widths from 0 → target after a tick so the CSS transition fires.
 function animateProgressBars(container) {
   if (!container) return;
-  container.querySelectorAll('.progress > div').forEach((bar) => {
-    const target = bar.dataset.pct || '0';
+  container.querySelectorAll('.progress > div, .bar-fill, .att-stack > div').forEach((bar) => {
+    const target = bar.dataset.pct;
+    if (target == null) return;  // .att-stack uses inline style.width set directly
     bar.style.width = '0%';
     requestAnimationFrame(() => {
       requestAnimationFrame(() => { bar.style.width = target + '%'; });
@@ -52,15 +53,45 @@ function hideFab() {
   fab.onclick = null;
 }
 
+// ── Theme (light / dark) ──────────────────────────────────────────────────
+// The initial theme is applied by an inline <head> script before this file
+// loads — to avoid a flash. Here we just sync the button icon and handle
+// user toggles.
+function currentTheme() {
+  return document.documentElement.dataset.theme || 'light';
+}
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem('theme', theme); } catch (_) {}
+  syncThemeIcon();
+}
+function syncThemeIcon() {
+  const btn = $('#themeToggle');
+  if (!btn) return;
+  // Show the icon for the mode you'll get if you tap.
+  btn.textContent = currentTheme() === 'dark' ? '☀️' : '🌙';
+}
+$('#themeToggle')?.addEventListener('click', () => {
+  applyTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+});
+// Follow OS-level changes only if the user hasn't explicitly chosen.
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', (e) => {
+  if (!localStorage.getItem('theme')) applyTheme(e.matches ? 'dark' : 'light');
+});
+syncThemeIcon();
+
 // ── Toast ─────────────────────────────────────────────────────────────────
 let _toastTimer = null;
 function toast(msg, kind = 'info') {
   const el = $('#toast');
   el.textContent = msg;
-  el.style.background = kind === 'danger' ? '#991B1B'
-                       : kind === 'warning' ? '#92400E'
-                       : kind === 'success' ? '#065F46'
-                       : '#1F2937';
+  // Kind colors are intentionally the same in both themes — they need to
+  // stand out as alerts regardless of background.
+  el.style.background = kind === 'danger'  ? '#B91C1C'
+                       : kind === 'warning' ? '#B45309'
+                       : kind === 'success' ? '#047857'
+                       : (currentTheme() === 'dark' ? '#211F30' : '#1F2937');
+  el.style.color = '#FFFFFF';
   el.classList.add('show');
   clearTimeout(_toastTimer);
   _toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
@@ -101,7 +132,7 @@ async function confirmDialog(message) {
 // ── Routing ───────────────────────────────────────────────────────────────
 function currentRoute() {
   const h = location.hash || '#/';
-  const m = h.match(/^#\/(interns(?:\/(\d+))?|departments)?$/);
+  const m = h.match(/^#\/(interns(?:\/(\d+))?|departments|attendance)?$/);
   if (!m || !m[1]) return { view: 'dashboard' };
   if (m[1].startsWith('interns')) return { view: m[2] ? 'detail' : 'interns', internId: m[2] ? +m[2] : null };
   return { view: m[1] };
@@ -130,6 +161,10 @@ async function render() {
     $('#view-departments').classList.add('active');
     $('#pageTitle').textContent = 'Departments';
     await renderDepartments();
+  } else if (route.view === 'attendance') {
+    $('#view-attendance').classList.add('active');
+    $('#pageTitle').textContent = 'Attendance';
+    await renderAttendance();
   }
 }
 window.addEventListener('hashchange', render);
@@ -161,10 +196,11 @@ $('#abMenu').addEventListener('click', () => {
 
 // ── Dashboard ─────────────────────────────────────────────────────────────
 async function renderDashboard() {
-  const [interns, rotations, departments] = await Promise.all([
+  const [interns, rotations, departments, attendance] = await Promise.all([
     DB.getAll('interns'),
     DB.getAll('rotations'),
     DB.getAll('departments'),
+    DB.getAll('attendance'),
   ]);
   const active = departments.filter((d) => d.is_active);
   animateNumber($('#sInterns'), interns.length);
@@ -172,7 +208,9 @@ async function renderDashboard() {
   animateNumber($('#sCovered'), rotations.length);
   animateNumber($('#sActive'), active.length);
 
-  const denom = active.length || 1;
+  renderDashAttendance(interns, attendance);
+  renderDashTimeline(interns, rotations, departments);
+
   if (!interns.length) {
     $('#dashProgress').innerHTML = `
       <div class="empty">
@@ -180,27 +218,140 @@ async function renderDashboard() {
         <div class="ttl">No interns yet</div>
         <div>Tap <a href="#/interns">Interns</a> below to add the first one.</div>
       </div>`;
+    $('#dashDepts').innerHTML = '';
     return;
   }
-  $('#dashProgress').className = 'stagger';
-  $('#dashProgress').innerHTML = interns.map((i) => {
-    const myRots = rotations.filter((r) => r.intern_id === i.id);
-    const covered = new Set(myRots.map((r) => r.department_id)).size;
-    const pct = Math.min(100, Math.round((covered / denom) * 100));
-    const endDate = Core.internEndDate(i);
+
+  renderDashProgress(interns, rotations, active);
+  renderDashDeptCoverage(active, interns, rotations);
+}
+
+function renderDashProgress(interns, rotations, activeDepts) {
+  const max = activeDepts.length || 1;
+  $('#dashProgress').className = 'chart-list stagger';
+  $('#dashProgress').innerHTML = interns
+    .map((i) => {
+      const c = Core.internCoverage(i, rotations, activeDepts);
+      return `
+        <div class="bar-row" onclick="location.hash='#/interns/${i.id}'">
+          <div class="bar-label" title="${esc(i.name)}">${esc(i.name)}</div>
+          <div class="bar-track"><div class="bar-fill" data-pct="${c.pct}" style="width:0%"></div></div>
+          <div class="bar-value">${c.covered}<span class="of">/${max}</span></div>
+        </div>`;
+    }).join('');
+  animateProgressBars($('#dashProgress'));
+}
+
+function renderDashDeptCoverage(activeDepts, interns, rotations) {
+  if (!activeDepts.length) { $('#dashDepts').innerHTML = ''; return; }
+  const totalInterns = interns.length || 1;
+  // Build coverage objects, sorted by lowest coverage first (most urgent to fill).
+  const rows = activeDepts.map((d) => {
+    const cov = Core.deptCoverage(d, rotations, interns);
+    const everCount = cov.ever_by.length;
+    const need = d.concurrent_interns || 1;
+    return { dept: d, cov, everCount, need, pct: Math.min(100, Math.round((everCount / totalInterns) * 100)) };
+  }).sort((a, b) => a.everCount - b.everCount || b.dept.rotation_priority - a.dept.rotation_priority);
+
+  $('#dashDepts').className = 'chart-list stagger';
+  $('#dashDepts').innerHTML = rows.map((r) => {
+    const needBadge = r.need > 1
+      ? `<span class="badge" style="background:#FCE7F3;color:#9D174D;margin-left:4px">×${r.need}</span>` : '';
+    const stalled = r.everCount < r.need;
+    const fillColor = stalled ? 'linear-gradient(90deg,#F59E0B,#EF4444)' : '';
     return `
-      <div class="card" onclick="location.hash='#/interns/${i.id}'">
-        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">
-          <strong>${esc(i.name)}</strong>
-          <span style="font-size:13px;color:var(--muted);font-weight:600">${covered}/${active.length}</span>
-        </div>
-        <div class="progress"><div data-pct="${pct}" style="width:0%"></div></div>
-        <div style="font-size:12px;color:var(--muted);margin-top:8px">
-          FMGE year · ${i.intern_start_date || '—'} → ${endDate ? Core.toISODate(endDate) : '—'}
-        </div>
+      <div class="bar-row" data-dept="${r.dept.id}">
+        <div class="bar-label" title="${esc(r.dept.name)}">${esc(r.dept.name)}${needBadge}</div>
+        <div class="bar-track"><div class="bar-fill" data-pct="${r.pct}" style="width:0%;${fillColor ? 'background:'+fillColor : ''}"></div></div>
+        <div class="bar-value">${r.everCount}<span class="of">/${interns.length}</span></div>
       </div>`;
   }).join('');
-  animateProgressBars($('#dashProgress'));
+  $('#dashDepts').querySelectorAll('[data-dept]').forEach((el) => {
+    el.onclick = () => openDeptDrilldown(+el.dataset.dept);
+  });
+  animateProgressBars($('#dashDepts'));
+}
+
+function renderDashAttendance(interns, attendance) {
+  const wrap = $('#dashAttendance');
+  if (!attendance.length || !interns.length) { wrap.innerHTML = ''; return; }
+  const today = Core.toISODate(new Date());
+  const sum = Core.attendanceSummary(attendance, null, today, today);
+  if (!sum.total) {
+    // Fall back to last-7-day window if today has nothing yet.
+    const start = Core.toISODate(Core.addDays(new Date(), -6));
+    const week = Core.attendanceSummary(attendance, null, start, today);
+    if (!week.total) { wrap.innerHTML = ''; return; }
+    wrap.innerHTML = buildAttendanceCard('Last 7 days', week, interns.length * 7);
+  } else {
+    wrap.innerHTML = buildAttendanceCard("Today's attendance", sum, interns.length);
+  }
+  wrap.onclick = () => { location.hash = '#/attendance'; };
+}
+
+function buildAttendanceCard(label, sum, expectedTotal) {
+  const p = sum.present, a = sum.absent, l = sum.leave;
+  const total = Math.max(1, sum.total);
+  const pP = (p / total) * 100, pA = (a / total) * 100, pL = (l / total) * 100;
+  return `
+    <div class="card" style="cursor:pointer">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px">
+        <strong style="font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)">${label}</strong>
+        <span style="font-size:13px;color:var(--muted)">${sum.total}/${expectedTotal} marked</span>
+      </div>
+      <div class="att-stack">
+        <div style="width:${pP}%;background:#10B981" title="Present: ${p}"></div>
+        <div style="width:${pA}%;background:#EF4444" title="Absent: ${a}"></div>
+        <div style="width:${pL}%;background:#F59E0B" title="Leave: ${l}"></div>
+      </div>
+      <div style="display:flex;gap:14px;margin-top:10px;font-size:13px">
+        <span><span class="dot dot-p"></span> Present <strong>${p}</strong></span>
+        <span><span class="dot dot-a"></span> Absent <strong>${a}</strong></span>
+        <span><span class="dot dot-l"></span> Leave <strong>${l}</strong></span>
+      </div>
+    </div>`;
+}
+
+function renderDashTimeline(interns, rotations, departments) {
+  const wrap = $('#dashTimeline');
+  const today = Core.toISODate(new Date());
+  const in30 = Core.toISODate(Core.addDays(new Date(), 30));
+  const upcoming = Core.rotationsInRange(rotations, today, in30)
+    .sort((a, b) => a.start_date.localeCompare(b.start_date))
+    .slice(0, 6);
+  if (!upcoming.length) { wrap.innerHTML = ''; return; }
+  const internById = new Map(interns.map((i) => [i.id, i]));
+  const deptById = new Map(departments.map((d) => [d.id, d]));
+  wrap.className = 'card';
+  wrap.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px">
+      <strong style="font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)">Next 30 days</strong>
+      <span style="font-size:13px;color:var(--muted)">${upcoming.length} rotation${upcoming.length !== 1 ? 's' : ''}</span>
+    </div>
+    <div class="timeline-list">
+      ${upcoming.map((r) => {
+        const i = internById.get(r.intern_id);
+        const d = deptById.get(r.department_id);
+        if (!i || !d) return '';
+        return `
+          <div class="timeline-row" onclick="location.hash='#/interns/${i.id}'">
+            <div class="tl-dot" style="background:${deptColor(d.id)}"></div>
+            <div class="grow" style="min-width:0">
+              <div class="title" style="font-size:14px;font-weight:600">${esc(i.name)}</div>
+              <div class="sub" style="font-size:12px;color:var(--muted)">${esc(d.name)}</div>
+            </div>
+            <div style="text-align:right;font-size:12px;color:var(--muted)">
+              ${r.start_date}<br>→ ${r.end_date}
+            </div>
+          </div>`;
+      }).join('')}
+    </div>`;
+}
+
+// Deterministic color per department id — used for the timeline dot.
+function deptColor(id) {
+  const palette = ['#7C3AED', '#EC4899', '#F59E0B', '#10B981', '#3B82F6', '#EF4444', '#8B5CF6', '#14B8A6', '#F97316'];
+  return palette[id % palette.length];
 }
 
 // ── Interns list ──────────────────────────────────────────────────────────
@@ -341,6 +492,7 @@ async function renderInternDetail(internId) {
         <div class="ttl">No rotations yet</div>
         <div>Tap <strong>+</strong> or <strong>✨ Full year</strong>.</div>
       </div>`;
+    await renderInternAttendance(intern);
     return;
   }
   const deptById = new Map(departments.map((d) => [d.id, d]));
@@ -382,6 +534,9 @@ async function renderInternDetail(internId) {
       render();
     };
   });
+
+  // Attendance section appended below the rotations list.
+  await renderInternAttendance(intern);
 }
 
 // Build a department <option> label, including ×N staffing and 15/30d hints.
@@ -658,6 +813,204 @@ $('#csvFileInput').addEventListener('change', async (e) => {
   });
   $('#rDone').onclick = () => { closeSheet(); render(); };
 });
+
+// ── Department drill-down sheet ───────────────────────────────────────────
+async function openDeptDrilldown(deptId) {
+  const [dept, interns, rotations] = await Promise.all([
+    DB.get('departments', deptId),
+    DB.getAll('interns'),
+    DB.getAll('rotations'),
+  ]);
+  if (!dept) return;
+  const cov = Core.deptCoverage(dept, rotations, interns);
+  const need = dept.concurrent_interns || 1;
+  const block = dept.block_days || 30;
+
+  const renderGroup = (title, list, color, emptyMsg) => `
+    <div style="margin-top:14px">
+      <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:${color};margin-bottom:6px">
+        ${title} <span style="color:var(--muted);font-weight:600">(${list.length})</span>
+      </div>
+      ${list.length
+        ? `<div style="display:flex;flex-direction:column;gap:6px">${list.map((i) => `
+            <div class="card-row" style="margin:0" onclick="closeSheet();location.hash='#/interns/${i.id}'">
+              <div class="grow"><div class="title">${esc(i.name)}</div><div class="sub">${esc(i.email)}</div></div>
+              <span class="chev">›</span>
+            </div>`).join('')}</div>`
+        : `<div style="font-size:13px;color:var(--muted);font-style:italic">${emptyMsg}</div>`}
+    </div>`;
+
+  openSheet({
+    title: dept.name,
+    body: `
+      <div class="alert alert-info" style="margin-bottom:0">
+        Block: <strong>${block} days</strong> · Needs <strong>${need} concurrent intern${need > 1 ? 's' : ''}</strong>
+        ${dept.coverage_note ? ` · ${esc(dept.coverage_note)}` : ''}
+      </div>
+      ${renderGroup('In progress', cov.in_progress_by, '#7C3AED', 'No one assigned to this dept right now.')}
+      ${renderGroup('Upcoming',    cov.upcoming_by,    '#3B82F6', 'No upcoming rotations scheduled.')}
+      ${renderGroup('Already done',cov.done_by,        '#10B981', 'Nobody has completed this department yet.')}
+      ${renderGroup('Yet to do',   cov.yet_to_do,      '#EF4444', 'All interns have covered this department.')}
+    `,
+    footer: `<button class="btn btn-full" id="ddClose">Close</button>`,
+  });
+  $('#ddClose').onclick = closeSheet;
+}
+
+// ── Attendance view ───────────────────────────────────────────────────────
+let _attDate = Core.toISODate(new Date());
+
+async function renderAttendance() {
+  const input = $('#attDate');
+  if (!input.value) input.value = _attDate;
+  _attDate = input.value;
+  input.onchange = () => { _attDate = input.value; renderAttendance(); };
+
+  const [interns, attendance, rotations, departments] = await Promise.all([
+    DB.getAll('interns'),
+    DB.getAll('attendance'),
+    DB.getAll('rotations'),
+    DB.getAll('departments'),
+  ]);
+  const deptById = new Map(departments.map((d) => [d.id, d]));
+  const byKey = new Map(
+    attendance.filter((a) => a.date === _attDate).map((a) => [a.intern_id, a.status])
+  );
+
+  // Summary
+  const sum = Core.attendanceSummary(attendance, null, _attDate, _attDate);
+  $('#attSummary').innerHTML = sum.total
+    ? `<span style="color:#10B981">P ${sum.present}</span> · <span style="color:#EF4444">A ${sum.absent}</span> · <span style="color:#F59E0B">L ${sum.leave}</span>`
+    : `<span style="color:var(--muted)">${interns.length} unmarked</span>`;
+
+  if (!interns.length) {
+    $('#attList').className = '';
+    $('#attList').innerHTML = `
+      <div class="empty">
+        <span class="ic">✅</span>
+        <div class="ttl">No interns to mark</div>
+        <div>Add interns first from the Interns tab.</div>
+      </div>`;
+    return;
+  }
+  $('#attList').className = 'stagger';
+  $('#attList').innerHTML = interns
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((i) => {
+      const status = byKey.get(i.id) || null;
+      const rot = Core.rotationOnDate(rotations, i.id, _attDate);
+      const dept = rot ? deptById.get(rot.department_id) : null;
+      const subtitle = dept
+        ? `Rotation: ${esc(dept.name)}`
+        : '<span style="color:var(--muted)">No active rotation</span>';
+      return `
+        <div class="att-row" data-id="${i.id}">
+          <div class="grow" style="min-width:0">
+            <div class="title">${esc(i.name)}</div>
+            <div class="sub">${subtitle}</div>
+          </div>
+          <div class="att-btns">
+            <button class="att-btn att-p ${status === 'present' ? 'on' : ''}" data-st="present" aria-label="Present">P</button>
+            <button class="att-btn att-a ${status === 'absent' ? 'on' : ''}" data-st="absent" aria-label="Absent">A</button>
+            <button class="att-btn att-l ${status === 'leave' ? 'on' : ''}" data-st="leave" aria-label="Leave">L</button>
+          </div>
+        </div>`;
+    }).join('');
+  $('#attList').querySelectorAll('.att-row').forEach((row) => {
+    const id = +row.dataset.id;
+    row.querySelectorAll('.att-btn').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const newStatus = btn.dataset.st;
+        const wasOn = btn.classList.contains('on');
+        if (wasOn) {
+          await DB.removeAttendance(id, _attDate);
+        } else {
+          await DB.setAttendance(id, _attDate, newStatus);
+        }
+        renderAttendance();
+      };
+    });
+  });
+}
+
+// ── Intern detail: attendance section ─────────────────────────────────────
+async function renderInternAttendance(intern) {
+  const wrap = $('#detailAttendance');
+  if (!wrap) return;
+  const all = await DB.getByIndex('attendance', 'intern_id', intern.id);
+  const today = Core.toISODate(new Date());
+  const start30 = Core.toISODate(Core.addDays(new Date(), -29));
+  const sum = Core.attendanceSummary(all, intern.id, start30, today);
+  const days = Core.attendanceLastN(all, intern.id, 30);
+  const todayStatus = days[days.length - 1]?.status || null;
+
+  const statusClass = (s) =>
+    s === 'present' ? 'att-p' : s === 'absent' ? 'att-a' : s === 'leave' ? 'att-l' : 'att-none';
+  const cells = days.map((d) => `
+    <div class="hm-cell ${statusClass(d.status)}" title="${d.date}${d.status ? ': ' + d.status : ''}"></div>
+  `).join('');
+
+  wrap.innerHTML = `
+    <h2 class="section-title">Attendance · last 30 days</h2>
+    <div class="card">
+      <div class="stat-grid" style="grid-template-columns:repeat(3,1fr);margin-bottom:10px">
+        <div class="stat-tile"><div class="v" id="aP">0</div><div class="l">Present</div></div>
+        <div class="stat-tile"><div class="v" id="aA">0</div><div class="l">Absent</div></div>
+        <div class="stat-tile"><div class="v" id="aL">0</div><div class="l">Leave</div></div>
+      </div>
+      <div class="hm-grid">${cells}</div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:6px">
+        <span>30 days ago</span><span>today</span>
+      </div>
+      <div class="btn-row" style="margin-top:14px">
+        <button class="btn btn-outline" id="aMark">Mark today</button>
+        <button class="btn btn-secondary" id="aGo">Open Attendance tab</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-top:8px">
+        Today: <strong>${todayStatus ? todayStatus.toUpperCase() : 'not marked'}</strong>
+        · Attendance rate: <strong>${sum.pct_present}%</strong>
+      </div>
+    </div>`;
+  animateNumber($('#aP'), sum.present);
+  animateNumber($('#aA'), sum.absent);
+  animateNumber($('#aL'), sum.leave);
+  $('#aMark').onclick = () => openMarkSheet(intern, today, todayStatus);
+  $('#aGo').onclick = () => { location.hash = '#/attendance'; };
+}
+
+function openMarkSheet(intern, date, currentStatus) {
+  openSheet({
+    title: `Mark ${intern.name}`,
+    body: `
+      <div style="font-size:13px;color:var(--muted);margin-bottom:12px">For <strong>${date}</strong></div>
+      <div class="btn-row" style="margin:0">
+        <button class="btn att-mark att-p" data-st="present">Present</button>
+        <button class="btn att-mark att-a" data-st="absent">Absent</button>
+        <button class="btn att-mark att-l" data-st="leave">Leave</button>
+      </div>
+      ${currentStatus ? `<button class="btn btn-secondary btn-full" id="mClear" style="margin-top:12px">Clear (currently ${currentStatus})</button>` : ''}
+    `,
+    footer: `<button class="btn btn-full btn-secondary" id="mCancel">Cancel</button>`,
+  });
+  $('#mCancel').onclick = closeSheet;
+  if (currentStatus) {
+    $('#mClear').onclick = async () => {
+      await DB.removeAttendance(intern.id, date);
+      closeSheet();
+      toast('Cleared.', 'success');
+      render();
+    };
+  }
+  document.querySelectorAll('.att-mark').forEach((btn) => {
+    btn.onclick = async () => {
+      await DB.setAttendance(intern.id, date, btn.dataset.st);
+      closeSheet();
+      toast('Saved.', 'success');
+      render();
+    };
+  });
+}
 
 // ── Bootstrap ─────────────────────────────────────────────────────────────
 (async function init() {

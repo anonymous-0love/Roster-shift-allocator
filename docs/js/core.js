@@ -222,8 +222,87 @@ function validateImportRow(row, intern, departments, existingRotations) {
   };
 }
 
+// ── Aggregations for charts ───────────────────────────────────────────────
+
+// Per-intern coverage as a percentage of currently-active departments.
+function internCoverage(intern, rotations, departments) {
+  const active = departments.filter((d) => d.is_active).length || 1;
+  const covered = new Set(
+    rotations.filter((r) => r.intern_id === intern.id).map((r) => r.department_id)
+  ).size;
+  return { covered, active, pct: Math.min(100, Math.round((covered / active) * 100)) };
+}
+
+// Per-department coverage: how many interns have done it / are scheduled to.
+function deptCoverage(department, rotations, interns) {
+  const today = toISODate(new Date());
+  const myRots = rotations.filter((r) => r.department_id === department.id);
+  const doneByIds = new Set(myRots.filter((r) => r.end_date < today).map((r) => r.intern_id));
+  const scheduledByIds = new Set(
+    myRots.filter((r) => r.start_date <= today && r.end_date >= today).map((r) => r.intern_id)
+  );
+  const upcomingByIds = new Set(myRots.filter((r) => r.start_date > today).map((r) => r.intern_id));
+  const everIds = new Set(myRots.map((r) => r.intern_id));
+  const internsBy = (ids) => interns.filter((i) => ids.has(i.id));
+  return {
+    department,
+    done_by: internsBy(doneByIds),
+    in_progress_by: internsBy(scheduledByIds),
+    upcoming_by: internsBy(upcomingByIds),
+    ever_by: internsBy(everIds),
+    yet_to_do: interns.filter((i) => !everIds.has(i.id)),
+  };
+}
+
+// Attendance counts over a date range (inclusive of start_iso, end_iso).
+function attendanceSummary(rows, intern_id, start_iso, end_iso) {
+  let p = 0, a = 0, l = 0;
+  for (const r of rows) {
+    if (intern_id != null && r.intern_id !== intern_id) continue;
+    if (r.date < start_iso || r.date > end_iso) continue;
+    if (r.status === 'present') p++;
+    else if (r.status === 'absent') a++;
+    else if (r.status === 'leave')  l++;
+  }
+  const total = p + a + l;
+  return {
+    present: p, absent: a, leave: l, total,
+    pct_present: total ? Math.round((p / total) * 100) : 0,
+  };
+}
+
+// Last-N-day per-day status array for one intern. Element shape:
+// { date: 'YYYY-MM-DD', status: 'present'|'absent'|'leave'|null }
+function attendanceLastN(rows, intern_id, days = 30) {
+  const today = new Date();
+  const byDate = new Map();
+  for (const r of rows) {
+    if (r.intern_id === intern_id) byDate.set(r.date, r.status);
+  }
+  const out = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const d = toISODate(addDays(today, -i));
+    out.push({ date: d, status: byDate.get(d) || null });
+  }
+  return out;
+}
+
+// Rotations overlapping any day in [start_iso, end_iso].
+function rotationsInRange(rotations, start_iso, end_iso) {
+  return rotations.filter((r) => !(r.end_date < start_iso || r.start_date > end_iso));
+}
+
+// Find the active rotation (if any) for an intern on a given date.
+function rotationOnDate(rotations, intern_id, iso_date) {
+  return rotations.find((r) =>
+    r.intern_id === intern_id && r.start_date <= iso_date && r.end_date >= iso_date
+  ) || null;
+}
+
 window.Core = {
   parseDate, toISODate, addDays, diffDays, internEndDate,
   findConflict, generateRotations,
   CSV_TEMPLATE, parseCsv, validateImportRow, parseBool,
+  internCoverage, deptCoverage, attendanceSummary, attendanceLastN,
+  rotationsInRange, rotationOnDate,
 };

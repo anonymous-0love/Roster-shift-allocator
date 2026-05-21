@@ -6,12 +6,23 @@
   <meta name="theme-color" content="#6D28D9" />
   <title>FMGE Rotation Tracker</title>
   <link rel="manifest" href="manifest.webmanifest" />
+  <!-- Apply saved/system theme BEFORE the stylesheet loads to avoid a flash of light theme. -->
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('theme');
+        var theme = saved || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.dataset.theme = theme;
+      } catch (_) { /* localStorage may be unavailable */ }
+    })();
+  </script>
   <link rel="stylesheet" href="css/app.css" />
 </head>
 <body>
 
 <div class="app-bar">
   <h1 id="pageTitle">Dashboard</h1>
+  <button class="ab-action" id="themeToggle" title="Toggle light / dark" aria-label="Toggle theme">🌙</button>
   <button class="ab-action" id="abMenu" title="Menu" aria-label="Menu">⋮</button>
 </div>
 
@@ -24,8 +35,18 @@
       <div class="stat-tile"><div class="v" id="sCovered">0</div><div class="l">Dept-coverings</div></div>
       <div class="stat-tile"><div class="v" id="sActive">0</div><div class="l">Active depts</div></div>
     </div>
-    <h2 class="section-title">Per-intern progress</h2>
-    <div id="dashProgress"></div>
+
+    <!-- Today's attendance (only rendered if any attendance recorded recently) -->
+    <div id="dashAttendance"></div>
+
+    <!-- Upcoming rotations strip -->
+    <div id="dashTimeline"></div>
+
+    <h2 class="section-title">Per-intern progress · tap to open</h2>
+    <div id="dashProgress" class="chart-list"></div>
+
+    <h2 class="section-title">Department coverage · tap a row</h2>
+    <div id="dashDepts" class="chart-list"></div>
   </section>
 
   <!-- ── Interns ────────────────────────────────────────────────────── -->
@@ -39,6 +60,7 @@
     <div class="btn-row" id="detailActions"></div>
     <h2 class="section-title">Rotations</h2>
     <div id="rotationList"></div>
+    <div id="detailAttendance"></div>
   </section>
 
   <!-- ── Departments ────────────────────────────────────────────────── -->
@@ -49,6 +71,21 @@
     </p>
     <div class="dept-list" id="deptList"></div>
   </section>
+
+  <!-- ── Attendance ─────────────────────────────────────────────────── -->
+  <section class="section" id="view-attendance">
+    <div class="card" style="display:flex;gap:10px;align-items:center;margin-bottom:14px">
+      <label class="field" style="flex:1;margin:0">
+        <span class="lab">Date</span>
+        <input type="date" id="attDate" />
+      </label>
+      <div style="text-align:right">
+        <div style="font-size:11px;color:var(--muted);font-weight:600">SUMMARY</div>
+        <div id="attSummary" style="font-size:14px;font-weight:600;margin-top:2px"></div>
+      </div>
+    </div>
+    <div id="attList" class="stagger"></div>
+  </section>
 </main>
 
 <!-- Floating action button (context-aware) -->
@@ -58,6 +95,7 @@
 <nav class="bottom-nav">
   <a href="#/" data-view="dashboard"><span class="ic">📊</span><span>Dashboard</span></a>
   <a href="#/interns" data-view="interns"><span class="ic">🎓</span><span>Interns</span></a>
+  <a href="#/attendance" data-view="attendance"><span class="ic">✅</span><span>Attendance</span></a>
   <a href="#/departments" data-view="departments"><span class="ic">🏥</span><span>Depts</span></a>
 </nav>
 
